@@ -18,9 +18,16 @@ G:\market_archive\raw\market\<source>\<run_id>
 directories (`bybit_perp_trades`, `okx_perp_depth`, `binance_perp_trades`,
 `binance_perp_depth`, `binance_perp_funding`).
 
-Aged raw runs are verify-moved to the cold tier `D:\market_archive_cold` by the
-`archive-offload` ops job once promoted or quarantined; every move is recorded in
-the lane's `_offload_index.jsonl` (see [`../STANDARDS.md`](../STANDARDS.md) §7).
+Aged raw runs are verify-moved to the cold tier by the `archive-offload` ops job
+once promoted or quarantined; every move is recorded in the cold root's
+`_offload_index.jsonl` (see [`../STANDARDS.md`](../STANDARDS.md) §7). Cold tier =
+`I:\market_archive_cold` since 2026-09-17 (mirrored additively to J:);
+`D:\market_archive_cold` holds the cold runs offloaded 2026-06-14..2026-09-17 and
+is static. The two roots have separate offload indexes (D: last `moved_at`
+2026-09-17T19:39Z, I: first 2026-09-17T20:34Z) and no marker pointing at each
+other, so a reader of only one of them sees a false hole: D: alone looks like
+offload stopped on 2026-09-17, I: alone looks like history starts then. Readers
+of the full history must scan both roots plus the hot tier.
 
 Each run contains:
 
