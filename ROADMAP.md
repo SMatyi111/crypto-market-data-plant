@@ -1635,6 +1635,53 @@ owner ask (safe-shaping directive above).
 Decisions waiting on the owner; agents must not act on these without an explicit OK
 (see `CLAUDE.md` Governance):
 
+**New from the 2026-12-18 audit (none decided; evidence in the audit record above):**
+
+- **Unwedge `bybit_perp_liquidations_solusdt/20261214_001842`.** Remove (or set aside)
+  the partial 3-file cold copy on the I: cold tier, and its copy on the J: mirror, so
+  the next `archive-offload-cold` pass re-copies the complete hot run and appends a
+  superseding index row. A deletion on the Deep pair, hence owner. Until then the job
+  reports `error` every hour.
+- **Stop the open-run race: deploy the offload fix or the config-only mitigation.**
+  (A) merge the code fix (branch `claude/offload-skip-open-runs`) and restart the
+  runner to deploy it (in-process code); or (B) config only: per-lane
+  `"min_age_days": 2` on the six liquidation lanes of `archive-offload-cold`
+  (`bybit_perp_liquidations_{btcusdt,ethusdt,solusdt}`, `okx_perp_liquidations`,
+  `binance_perp_liquidations`, legacy `bybit_perp_liquidations`; `OffloadLaneSpec`
+  already supports it, `kalshi_crypto_quotes` uses 3), then a restart. Two hits in the
+  8 days since 4 -> 1.
+- **Curated wallet-flow dedup repair.** 49.7 % duplicate rows in
+  `trades_replayable/source=hyperliquid/instrument=BTC|ETH|SOL`. Repair = dedupe on
+  `trade_id` keeping the earliest `received_at`, after the re-emission fix (branch
+  `claude/wallet-flow-reemit`) is merged and deployed. Rewrites curated data, hence owner.
+- **What leaves G: before about 2027-01-05** (8 % red line; full about 2027-01-31).
+  Candidates, cheapest first: ~474 GB of static non-plant folders (readers not checked;
+  archive moves); prune research manifest snapshots (~23 GB, +0.3 GB/day); offload
+  `limitless_books` (36.6 GB once, config + restart); start the curated cold tier
+  (option B above, needs a STANDARDS change).
+- **Cold-tier compression or capacity before about March 2027** (I:/J: full about
+  2027-04-01, range 03-19..04-15). Cold raw is plain JSONL; samples compress 8-38x with
+  zlib. Compress at offload (STANDARDS / layout change), stop keeping `clean/events.jsonl`
+  in cold for promoted runs, or add capacity (money).
+- **Guard for the shared base Python interpreter.** The runner runs on the per-user
+  base Python 3.12 that broke on 2026-11-16 (6.0-6.4 h outage). Options: a check that the
+  plant venv's base interpreter imports `encodings` before any Python installer/repair
+  runs, or a private interpreter for the plant.
+- **May an existing scheduled check run the read-only `health` CLI and alert?** Active
+  alerting was declined on 2026-06-11; without it the 11-16 outage (heartbeat
+  `running`, every launch failing) and the offload red are seen only when someone looks.
+  Proposal: an existing scheduled check runs `health --format json` and pushes on
+  error-tier findings; no new service.
+- **42 corrupt 186-byte June funding parquet files** (`funding/.../instrument=BTCUSDT`,
+  event dates 2026-06-19..06-23) are still present; likely debris of retried promotions
+  (not verified). Delete or move out after checking sibling part files.
+- **Legacy D: cold raw has no second copy** (126,260 market + 2,783 text runs,
+  2026-06-08..09-13, 2.727 TB sized 2026-09-19; D: 7.3 % free). Mirror it to J:
+  (pending since 2026-09-19) or accept single copy.
+- **Mirror hash verification.** The I: -> J: mirror's SHA-256 `-Verify` last ran
+  2026-09-19; the robocopy also copies `.offload_partial` staging (14 stale entries on
+  J:). Schedule a periodic verify and exclude the staging dirs (script change).
+
 - **DONE 2026-10-24 (option A, owner OK): DataPolygon V5-V7 (523.8 GiB, 294,338 files)
   moved to `I:/reference-data/`, SHA-256 verified both sides (0 mismatches), G: copies
   replaced by junctions, added to `pair-mirror-daily`; G: 667 GiB free. `hyperliquid_node`
