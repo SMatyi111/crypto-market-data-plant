@@ -19,6 +19,10 @@ enabled; after at least the full offload-age window, that path writes bounded
 diagnostics and a quarantine index row before the normal verified move can act.
 This prevents silent aging into deletion while giving interrupted runs a safe,
 observable terminal state.
+
+A run that may still be open (younger than `open_run_max_hours` and without its
+final metrics row, or changed in the last few minutes) is never copied: it is
+reported as `skipped_open_run` and retried on a later pass.
 """
 
 from __future__ import annotations
