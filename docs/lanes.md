@@ -1,12 +1,17 @@
-# Active lanes and research-grade status (snapshot 2026-09-19)
+# Active lanes and research-grade status (snapshot 2026-09-19; drift corrected 2026-12-18)
 
 Owner directive 2026-09-09 was **stabilize this set; no new lanes**; the owner
 SUPERSEDED it on 2026-09-17 ("there is nothing to stabilize if nothing is
 complete") and approved the ETH/SOL completeness build in lanes 34-43 below.
 47 enabled lanes from `ops.live.local.json` since the 2026-10-06 redeploy added the three
-Hyperliquid WS trades lanes 45-47 (44 before; 51 configured; `binance-perp-liquidations`
-disabled because fstream delivers no frames from this host; Kalshi lanes off
-since the 2026-06-17 disk incident). "Grade" is what a research consumer can
+Hyperliquid WS trades lanes 45-47 (44 before). The live config holds 50 jobs of a
+collector type (`COLLECTOR_JOB_TYPES`, re-counted 2026-12-19): the 47 enabled lanes plus
+three disabled ones, `binance-perp-liquidations` (fstream delivers no frames from this
+host) and `kalshi-crypto-quotes` / `kalshi-crypto-discovery` (off since the 2026-06-17
+disk incident). Lanes 48-56 below exist only in
+`ops.live.example.json` (shipped `enabled:false`); they are not in the live config.
+Permanent coverage gaps and data caveats found since this snapshot are listed in
+[Coverage gaps on record](#coverage-gaps-on-record-2026-12-18-audit). "Grade" is what a research consumer can
 assume if the plant is left exactly as it is. The curated tier was repaired
 end to end on 2026-09-08 (trades) and 2026-09-10 (depth), so the full history
 counts. Caveats that apply to every lane are listed after the tables.
@@ -18,15 +23,15 @@ curated data complete against raw. History lengths are as of 2026-09-10.
 
 | Category | Lanes | Research grade | Stable since | History | Caveats |
 | --- | --- | --- | --- | --- | --- |
-| BTC spot trades | 7 books, 6 venues | **A** Binance, Coinbase, Kraken (gap-proof ids); **B** Bybit, MEXC, OKX | 2026-06-08 | 94 d | dedupe at read; 5–8 s per 30-min segment; holes 06-17..24, 07-05, 07-11 |
+| BTC spot trades | 7 books, 6 venues | **A** Binance, Coinbase, Kraken (gap-proof ids); **B** Bybit, MEXC, OKX | 2026-06-08 | 94 d | dedupe at read; 9–21 s per 30-min segment (measured 2026-12-18); holes: see the caveats and the coverage-gap section |
 | BTC spot depth | 7 books | **A** Binance, Coinbase, Kraken, Bybit, OKX; **B** MEXC | 2026-06-08 | 94 d | Binance pre-06-09 partitions lack the synthesized snapshot row |
 | BTC perp trades | Bybit, OKX (WS); Binance (REST 1 s) | **A** Binance (gap-proof, ~1 s late); **B** Bybit, OKX | 2026-06-09 | 93 d | Binance latency from polling |
 | BTC perp depth | Bybit, OKX (WS); Binance (REST 2 s) | **A** Bybit, OKX; **B** Binance (2 s snapshots) | 2026-06-09 | 93 d | |
 | Funding / mark / index | Binance BTC | **A** | 2026-06-09 | 93 d | one orphan run per restart, accounted |
-| Open interest | Binance BTC, ETH, SOL | **A** | 2026-09-08 (v11 per-symbol) | 2 d clean; 08-25..09-08 quarantined | daily 5-min history 2020→ outside the plant (`G:\03-reference-data\binance_futures_metrics`) |
-| Liquidations | Bybit BTC/ETH/SOL; OKX all swaps | **B** Bybit (clean, not gap-proof); **B** OKX (v12 receipt-ordered verdict, deployed + history re-scored 2026-09-10) | Bybit 2026-09-08; OKX 2026-09-06 (hot history) | 2 d / 4 d hot + cold since 08-25 | raw only; OKX: use `received_at` and per-product order (venue-delayed batches); details later than 1 h are quarantined by the live gate (15 min before 2026-09-10 15:06) |
+| Open interest | Binance BTC, ETH, SOL | **A** forward since 2026-11-12 (v20 receipt-order scoring) | 2026-09-08 (v11 per-symbol); curated complete again from event_date 2026-11-12 | 08-25..09-08 quarantined; curated missing 41/44/46 event dates (BTC/ETH/SOL) between 09-03 and 11-11 (`non_monotonic_event_time` quarantine era; raw intact on the cold tier, repair is an owner decision) | daily 5-min history 2020→ outside the plant (`G:\03-reference-data\binance_futures_metrics`) |
+| Liquidations | Bybit BTC/ETH/SOL; OKX all swaps | **B** Bybit (clean, not gap-proof); **B** OKX (v12 receipt-ordered verdict, deployed + history re-scored 2026-09-10) | Bybit 2026-09-08; OKX 2026-09-06 (hot history) | 2 d / 4 d hot + cold since 08-25 | raw only; OKX: use `received_at` and per-product order (venue-delayed batches); details later than 1 h are quarantined by the live gate (15 min before 2026-09-10 15:06). **Measured 2026-12-18:** 39.3 % of OKX detail rows over 14 d are in `quarantine/events.jsonl` (BTC-USDT-SWAP 54.0 %), 7-day ratio 0.234 above the plant's 0.20 threshold; a reader of clean events alone sees under half of the BTC details |
 | Options snapshots | Binance BTC/ETH chain 15 min; Deribit BTC/ETH 5 min | **R** reference | 2026-09-01 in the plant | 9 d here + V1 series since 2026-05 in `G:\Binance_IV_V1` | missed snapshots permanent; V1 Deribit gap 08-11..27 |
-| Hyperliquid wallet flow | 10 frozen wallets, BTC/ETH/SOL | **A** (prospective) | 2026-08-09 | 32 d | 60 s poll; frozen cohort. **Audited against the chain 2026-09-14:** 39,852 of 322,529 target fills (12.4 %) were missing (wallet-9 stall fixed in PR #82; wallets 1/3/4/6 lost fills by another path) and were backfilled from `node_fills_by_block` with `raw_type=node_fills_by_block`, `received_at` 2026-09-14T17:31Z - receipt-time evaluations must exclude those rows (STANDARDS 4.7). Completeness is now measurable: `backfill-wallet-flow-from-node` dry-run. **2026-10-06:** the "other path" was TWAP slice fills, absent from `userFillsByTime`; the poller now also reads `userTwapSliceFills` (`raw_type=userTwapSliceFills`). TWAP-executed target fills before that deploy are missing, and after 2026-09-26 no node archive exists to backfill them |
+| Hyperliquid wallet flow | 10 frozen wallets, BTC/ETH/SOL | **A** (prospective) | 2026-08-09 | 32 d | 60 s poll; frozen cohort. **Audited against the chain 2026-09-14:** 39,852 of 322,529 target fills (12.4 %) were missing (wallet-9 stall fixed in PR #82; wallets 1/3/4/6 lost fills by another path) and were backfilled from `node_fills_by_block` with `raw_type=node_fills_by_block`, `received_at` 2026-09-14T17:31Z - receipt-time evaluations must exclude those rows (STANDARDS 4.7). Completeness is now measurable: `backfill-wallet-flow-from-node` dry-run. **2026-10-06:** the "other path" was TWAP slice fills, absent from `userFillsByTime`; the poller now also reads `userTwapSliceFills` (`raw_type=userTwapSliceFills`). TWAP-executed target fills before that deploy are missing, and after 2026-09-26 no node archive exists to backfill them. **2026-12-18:** curated wallet-flow (`instrument=BTC|ETH|SOL`) is 49.7 % duplicate rows (1,785,525 rows, 899,004 distinct trade_ids) because the lane re-emits old fills after offload; dedupe on `trade_id` is mandatory until the fix and the owner-gated repair |
 | Hyperliquid leaderboard | daily | **R** | 2026-08-17 | 24 d | point-in-time reference |
 | Hyperliquid public trade tape + wallets | BTC, ETH, SOL perps (WS) | **B** (`none_native`) | 2026-10-06 (redeploy) | forward-only | every clean print carries `users` = [buyer, seller]; replaces the S3 fill archive that stopped 2026-09-26; curated `instrument=BTCUSDC` etc., never add to the wallet-flow `instrument=BTC` partition |
 | Hyperliquid universe positions | hourly ingest of the ladder study's sweeps | **R** reference | 2026-09-15 (sweep series; lane live at the next redeploy after 2026-09-19) | 97 sweeps on 09-19 | the study's derived rows, not venue bytes; coverage 83-95 % of OI; series ends with the study (2027-03-31) unless extended |
@@ -71,16 +76,16 @@ coverage, or whole-day completeness. Other inventory dates above are unchanged.
 | 19 | binance-futures-rest-trades | Binance USDT-M perp | BTCUSDT | aggTrades | REST 1 s poll | trades_replayable | **A** gap-proof ids, but `received_at` lags the venue by the poll (0.5–1.5 s) |
 | 20 | binance-futures-rest-depth | Binance USDT-M perp | BTCUSDT | depth | REST 2 s poll | market_replayable | **B** 2-second snapshots, not a stream |
 | 21 | binance-futures-rest-funding | Binance USDT-M perp | BTCUSDT | funding, mark, index | REST 5 s poll | funding | **A** inline summary, one orphan run per worker restart (accounted) |
-| 22 | binance-btc-open-interest | Binance USDT-M perp | BTCUSDT | open interest | REST 1 s configured poll | open_interest | **A since 2026-09-08** (v11 per-symbol dirs); 2026-08-25..09-08 legacy dir quarantined; daily 5-min history 2020→ lives outside the plant (Vision zips) |
-| 23 | binance-eth-open-interest | Binance USDT-M perp | ETHUSDT | open interest | REST 1 s configured poll | open_interest | **A since 2026-09-08** |
-| 24 | binance-sol-open-interest | Binance USDT-M perp | SOLUSDT | open interest | REST 1 s configured poll | open_interest | **A since 2026-09-08** |
+| 22 | binance-btc-open-interest | Binance USDT-M perp | BTCUSDT | open interest | REST 1 s configured poll | open_interest | **A since 2026-09-08** (v11 per-symbol dirs), forward-clean since the v20 deploy 2026-11-12; curated holes 09-03..11-11 (see coverage gaps); 2026-08-25..09-08 legacy dir quarantined; daily 5-min history 2020→ lives outside the plant (Vision zips) |
+| 23 | binance-eth-open-interest | Binance USDT-M perp | ETHUSDT | open interest | REST 1 s configured poll | open_interest | **A since 2026-09-08**, as lane 22 |
+| 24 | binance-sol-open-interest | Binance USDT-M perp | SOLUSDT | open interest | REST 1 s configured poll | open_interest | **A since 2026-09-08**, as lane 22 |
 | 25 | bybit-btc-liquidations | Bybit linear perp | BTCUSDT | liquidations | WS, day segments | raw only | **B** structurally clean day runs since 2026-09-08; `none_native`; 2026-08-25..09-08 shared-dir runs mixed-symbol |
 | 26 | bybit-eth-liquidations | Bybit linear perp | ETHUSDT | liquidations | WS, day segments | raw only | **B** as above |
 | 27 | bybit-sol-liquidations | Bybit linear perp | SOLUSDT | liquidations | WS, day segments | raw only | **B** as above |
-| 28 | okx-swap-liquidations | OKX | all swaps | liquidations | WS, day segments | raw only | **B** `none_native`, structurally clean under the v12 receipt-ordered verdict (STANDARDS 4.10, deployed 2026-09-10; 23 finished hot runs re-scored, all replayable, venue lag and per-product reorders on record as informational findings). Use `received_at` and per-product order; the live gate quarantines details later than 1 h since 2026-09-10 15:06 (15 min before; v13); pre-09-06 runs are on the cold tier with pre-v12 summaries |
+| 28 | okx-swap-liquidations | OKX | all swaps | liquidations | WS, day segments | raw only | **B** `none_native`, structurally clean under the v12 receipt-ordered verdict (STANDARDS 4.10, deployed 2026-09-10; 23 finished hot runs re-scored, all replayable, venue lag and per-product reorders on record as informational findings). Use `received_at` and per-product order; the live gate quarantines details later than 1 h since 2026-09-10 15:06 (15 min before; v13); pre-09-06 runs are on the cold tier with pre-v12 summaries. 2026-12-18: 39.3 % of detail rows (14 d) quarantined as late; read `quarantine/events.jsonl` too |
 | 29 | binance-options-chain-snapshot | Binance eapi | BTC, ETH chains | options chain | REST every 15 min | raw only | **R** reference snapshots, not a book; occasional missed snapshots are permanent |
 | 30 | deribit-options-snapshot | Deribit | BTC, ETH | option + future summaries | REST every 5 min | raw only | **R** reference snapshots; 17.8-min gap 2026-09-08 |
-| 31 | hyperliquid-wallet-flow | Hyperliquid | 10 frozen wallets, BTC/ETH/SOL | fills | REST 60 s poll | trades_replayable | **A** per-wallet ordering (v9), availability = receipt; frozen cohort, prospective from 2026-08-09 |
+| 31 | hyperliquid-wallet-flow | Hyperliquid | 10 frozen wallets, BTC/ETH/SOL | fills | REST 60 s poll | trades_replayable | **A** per-wallet ordering (v9), availability = receipt; frozen cohort, prospective from 2026-08-09; curated 49.7 % duplicate rows as of 2026-12-18 (re-emission after offload): dedupe on `trade_id` |
 | 32 | hyperliquid-leaderboard-snapshot | Hyperliquid | all wallets | leaderboard | REST daily | raw only | **R** daily point-in-time reference since 2026-08-17 |
 | 33 | text-rss | 5 news feeds | — | articles + edits | HTTP 120 s poll | text | **A** for what it is: ~74 items/day, `ingestion_ts` is the clock, edits kept |
 | 34 | binance-eth-funding | Binance USDT-M perp | ETHUSDT | funding, mark, index | REST 5 s poll | funding | **A** live 2026-09-17 20:48Z |
@@ -167,11 +172,66 @@ caveats below. **B** captured and structurally validated but not gap-proof
 - **Dedupe at read time** by `(source, product, trade_id)`; where no id exists
   (MEXC) by `(exchange_time, price, size, side)`.
 - **Availability clock is `received_at`**, never `exchange_time`.
-- **Segment rotation** loses ~5–8 s per 30 minutes on WebSocket lanes.
+- **Segment rotation** costs a median 9–21 s of events per 30-minute segment on most
+  WebSocket lanes and 35 s on `coinbase_depth` (0.5–2.2 % of wall time; measured over
+  7 days on 2026-12-18; the older ~5–8 s figure was too low). `binance_perp_trades`
+  (REST aggTrades by id) is gap-free across rotations.
 - **Incident holes:** 2026-06-17..24 (disk full), 2026-07-05 11:00–17:00Z
-  (all venues), 2026-07-11 07:00–15:50Z (Binance REST lanes).
+  (all venues), 2026-07-11 07:00–15:50Z (Binance REST lanes); later ones are in
+  [Coverage gaps on record](#coverage-gaps-on-record-2026-12-18-audit).
 - **Curated completeness:** trades lanes repaired 2026-09-08 to ≥ 99.93 % of raw;
   depth lanes repaired 2026-09-09/10 (see ROADMAP); the manifest's "ready" label
   still reports standards v10 and is not a completeness certificate.
 - **Coverage starts 2026-06-08/10** for market lanes; earlier history is the
   read-only `D:\market_archive` (not merged).
+
+## Coverage gaps on record (2026-12-18 audit)
+
+Permanent gaps found by the read-only 2026-12-18 audit (scans 20:40-21:05 UTC). Nothing
+was written in these windows, or it was written and quarantined; none of it is a
+retention loss. Raw for 2026-09-14..12-06 is complete on the cold tier (0 of 3,843
+active lane-days without runs); the 2026-12-08 "retention wipe" claim was a false
+alarm (see ROADMAP, 2026-12-18 audit). Sizes are from run-dir names, per-run
+`replay_summary.json` event times and `job_runs.jsonl`; "per lane" ranges are min-max
+over the lanes named.
+
+| UTC window | Lanes | Hole | Cause |
+| --- | --- | --- | --- |
+| 2026-09-11 06:10 -> 16:21 | 28 | 9.7-10.2 h | normalized-tree migration incident |
+| 2026-09-13 11:23 -> 23:57 | Binance REST lanes | crash-loop shells (181-277 runs that day vs 48) | fapi outage (ROADMAP 2026-09-17 finding) |
+| 2026-09-20 07:20 -> 10:32 | 38 | 1.6-3.2 h | runner PowerShell memory incident |
+| 2026-10-06 23:32 -> 10-07 13:38 | 41 | 13.6-14.1 h | 2026-10-06/07 outage (ROADMAP 2026-10-24 finding) |
+| 2026-10-21 01:40 -> 01:54 | all | 14 min | bugcheck + update restarts |
+| 2026-11-12 15:47 -> 16:03 | all | 2.8-6.6 min | OI v20 restart, then a PC crash |
+| 2026-11-12 22:26 -> 23:00 | all | 27.7 min + 6.3-10.1 min | planned shutdown + two update restarts |
+| 2026-11-13 01:59 -> 02:05 | all | 5.5 min | power-off by the OS |
+| **2026-11-16 ~18:30 -> 11-17 00:55** | **all collector lanes** | **6.0-6.4 h** (event holes 361-381 min on the reference lanes; run-start gaps 386-416 min on all 39 segment lanes; `deribit_options` 218 snapshots that day) | base Python 3.12 runtime broken (`No module named 'encodings'`), then an installer-initiated reboot; the runner could not start until 00:55 |
+| 2026-11-20 11:19 -> 11:33 | all REST/WS lanes | 13.3 min | box-wide DNS failure |
+| 2026-11-22 18:00 -> 18:42 | all | 7.4 + 3.6 + 12.5 min | three OS-upgrade restarts |
+| 2026-11-28 10:27 -> 10:53 | all | 25.9 min | box-wide DNS failure (restart-loop run dirs on the liquidation lanes) |
+| 2026-12-11 12:24-13:41 and 20:18-23:53 | 16 websocket trades lanes; `binance_depth`, `binance_depth_usdc` | 91 trades runs quarantined `excessive_clock_skew` (3-8 per lane, receive lag up to ~900 s) = curated trades holes; Binance spot depth without events for 117.5 / 112.8 min of 20:32-23:18 | cause not identified (no restart, no heartbeat gap) |
+| 2026-12-15 09:04 -> 09:43 | `deribit_options` | 7 consecutive empty snapshots | Deribit HTTP 503 |
+
+Per-lane caveats from the same audit:
+
+- `binance_trades` (spot BTCUSDT): 915,664 trade ids missing in 14 days (1.18 %), in 43
+  runs quarantined for `trade_id_gaps` (3.70 M captured events kept out of curated);
+  worst day 2026-12-05 (369,108 ids). Smaller on `binance_trades_usdc` (11 runs /
+  3,587 ids), `coinbase_trades` (35 / 35,996), `kraken_trades` (21 / 1,370). The gaps
+  coincide with receive lag in bursts; cause not yet diagnosed.
+- `deribit_options`: 281-285 snapshots per UTC day against 288 (mean 283.3 over 14 days).
+  Structural: the job is rescheduled 300 s after it finishes, so the real period is ~305 s.
+- `hyperliquid_universe_positions`: 11 holes of 3.2-7.0 h (09-17, 09-19, 09-20, 09-23,
+  10-13, 10-21, 11-02, 11-12, 11-13, 11-16, 11-22); cause not investigated. Rows per sweep
+  vary 7,640-24,965 over 12-05..12-18 (upstream).
+- `binance_perp_open_interest_*`: curated missing 41/44/46 event dates (BTC/ETH/SOL)
+  between 2026-09-03 and 11-11; raw present on the cold tier; clean since 2026-11-12.
+- `okx_perp_liquidations`: see lane 28 (39.3 % of detail rows quarantined as late).
+- `hyperliquid_wallet_flow`: curated duplicates, see lane 31.
+- `bybit_perp_liquidations_solusdt`: run `20261212_000601` has no closing summary and
+  the next run started 01:05:56Z on 2026-12-13; whether events between 2026-12-12T23:18Z
+  and 12-13T02:16Z were missed is **not verified** (other liquidation feeds were quiet).
+  Run `20261214_001842` is complete on the hot tier only (the cold copy is a truncated
+  prefix; see the ROADMAP Decision queue).
+- Not checked: cold runs older than 14 days for missing `replay_summary.json`; the
+  per-lane event-time size of the 2026-11-15 Binance REST TLS burst.
