@@ -978,6 +978,26 @@ as before, over the full overlap once the high-water has moved past the burst.
 A cap-sized tail page counts as capped, so a new fill that makes the tail page
 exactly `response_cap` rows is delivered one poll later, never dropped.
 
+Implementation correction (2026-12-19): the durable scan only sees hot runs, so a
+wallet whose newest rows had all been offloaded to the cold tier restarted at
+`prospective_start_at` and re-emitted every older fill (found in the 2026-12-18
+audit: about half of curated wallet-flow rows are repeats). The poller now also
+persists, per wallet, `durable_highwater_timestamp_ms` in `_collector_state.json`:
+the newest `userFillsByTime` timestamp of a run whose `metrics/replay_summary.json`
+says `replayable: true` (written after the run's files are closed and fsynced),
+carried forward as the max of the restored value and the start-up scan. It is
+never derived from prepared batches, unfinished runs or non-replayable runs. At
+start-up the cursor is `max(hot high-water, durable high-water)` minus the usual
+overlap; the hot dedup set is unchanged, so fills inside the overlap that only
+live in cold runs may repeat (at-least-once), never anything older. A missing or
+unreadable state file, a different `prospective_start_at`, or a value outside
+[floor, now] falls back to the previous behaviour, is logged, and is reported as
+`durable_state_status`; per wallet, `startup_highwater_source`
+(`hot_scan`/`durable_state`/`floor`) and `startup_highwater_timestamp_ms` record
+the start-up decision. A wallet without a durable value (e.g. newly added) still
+starts at the floor. Operational state only: row schema, partitions, raw types and
+the replay verdict are unchanged.
+
 Per-run operational diagnostics at `metrics/wallet_poll_history.jsonl` retain
 each sweep's request bounds, response/cap/error status and cohort identity.
 `diagnostic_version=1`, `delivery_status="prepared_not_acknowledged"` and

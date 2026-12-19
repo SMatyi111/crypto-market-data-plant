@@ -1055,9 +1055,9 @@ def test_missing_state_file_falls_back_to_hot_scan_and_logs(tmp_path, caplog):
     assert [row["tid"] for row in rows] == list(range(8))
 
 
-def _write_state(tmp_path, wallet_state, *, prospective=START.isoformat()):
+def _write_state(tmp_path, wallet_state, *, prospective=None):
     (tmp_path / "state.json").write_text(json.dumps({
-        "prospective_start_at": prospective,
+        "prospective_start_at": prospective or START.isoformat(),
         "per_wallet": {ADDRESS_A: wallet_state},
     }), encoding="utf-8")
 
