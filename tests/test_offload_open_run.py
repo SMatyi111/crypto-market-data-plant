@@ -321,7 +321,7 @@ def test_runner_job_succeeds_when_only_open_runs_are_left(tmp_path: Path) -> Non
     assert report.skipped_open_run_count == 1
 
 
-@pytest.mark.parametrize("bad", [-1.0, float("nan"), float("inf"), True])
+@pytest.mark.parametrize("bad", [-1.0, float("nan"), float("inf"), True, 1e11, "27"])
 def test_open_run_max_hours_rejects_bad_values(tmp_path: Path, bad) -> None:
     with pytest.raises(ValueError, match="open_run_max_hours"):
         _offload(tmp_path / "raw", tmp_path / "cold", open_run_max_hours=bad)
@@ -346,6 +346,17 @@ def test_job_args_thread_open_run_max_hours() -> None:
         )
     )
     assert custom.open_run_max_hours == 30.0
+    # An explicit JSON null means "use the default"; it must not reach the
+    # validator and fail every hourly pass.
+    null = _job_args(
+        JobSpec(
+            name="o",
+            job_type="archive-offload",
+            interval_seconds=3600,
+            args={**base, "open_run_max_hours": None},
+        )
+    )
+    assert null.open_run_max_hours == DEFAULT_OPEN_RUN_MAX_HOURS
 
 
 def test_cli_parses_open_run_max_hours() -> None:

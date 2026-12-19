@@ -5093,7 +5093,12 @@ def _job_args(job: JobSpec) -> SimpleNamespace:
             ),
             quarantine_unaccounted_limit=raw_args.get("quarantine_unaccounted_limit", 0),
             # Open-run guard bound (hours since run start); 0 disables it.
-            open_run_max_hours=raw_args.get("open_run_max_hours", DEFAULT_OPEN_RUN_MAX_HOURS),
+            # An explicit JSON null means "default", like the sibling optional args.
+            open_run_max_hours=(
+                DEFAULT_OPEN_RUN_MAX_HOURS
+                if raw_args.get("open_run_max_hours") is None
+                else raw_args["open_run_max_hours"]
+            ),
             apply=raw_args.get("apply", False),
             # Where offload_report_latest.json lands for the health report; same
             # config key + default the collector lanes use for their ops_root.
@@ -5263,7 +5268,11 @@ def run_archive_offload(args: argparse.Namespace) -> OffloadReport:
         quarantine_unaccounted_after_days=args.quarantine_unaccounted_after_days,
         quarantine_unaccounted_limit=args.quarantine_unaccounted_limit,
         apply=args.apply,
-        open_run_max_hours=getattr(args, "open_run_max_hours", DEFAULT_OPEN_RUN_MAX_HOURS),
+        open_run_max_hours=(
+            DEFAULT_OPEN_RUN_MAX_HOURS
+            if getattr(args, "open_run_max_hours", None) is None
+            else args.open_run_max_hours
+        ),
     )
     # Persist BEFORE printing or the failed-moves raise below: the report must be
     # health-readable even (especially) when this execution fails. A write

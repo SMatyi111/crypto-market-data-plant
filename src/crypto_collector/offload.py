@@ -62,6 +62,9 @@ OFFLOAD_INDEX_FILENAME = "_offload_index.jsonl"
 # and the run dir is created after the subprocess starts) plus a 2 h margin.
 # tests/test_offload.py pins the two constants together.
 DEFAULT_OPEN_RUN_MAX_HOURS = 27.0
+# Upper limit for a configured bound (10 years): far above any sane value, and it
+# keeps timedelta() from overflowing on a typo instead of raising a clear error.
+_OPEN_RUN_MAX_HOURS_CEILING = 87_600.0
 
 # A finalized run may still receive its post-segment files for a short while
 # (the collector writes the final metrics row, closes its sinks, then replays the
@@ -254,8 +257,12 @@ def offload_accounted_runs(
         or not isinstance(open_run_max_hours, (int, float))
         or not isfinite(open_run_max_hours)
         or open_run_max_hours < 0
+        or open_run_max_hours > _OPEN_RUN_MAX_HOURS_CEILING
     ):
-        raise ValueError("open_run_max_hours must be a non-negative number (0 disables the guard)")
+        raise ValueError(
+            "open_run_max_hours must be a number between 0 (guard off) and "
+            f"{_OPEN_RUN_MAX_HOURS_CEILING:.0f}"
+        )
     # Runs that started before this instant are past the longest legitimate run
     # and are treated as closed whatever their markers say (crashed runs included).
     open_run_cutoff = checked_at - timedelta(hours=float(open_run_max_hours))

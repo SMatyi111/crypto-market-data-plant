@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+from crypto_collector.offload import DEFAULT_OPEN_RUN_MAX_HOURS
 from crypto_collector.ops import (
     COLLECTOR_JOB_TYPES,
     JobSpec,
@@ -189,6 +190,41 @@ def test_config_strings_have_no_control_characters(config_name: str) -> None:
     cannot be enabled into the failure later."""
     offenders = find_control_characters(_job_specs(config_name))
     assert not offenders, f"{config_name}: control characters in job args: {offenders}"
+
+
+@pytest.mark.parametrize("config_name", OPS_CONFIGS)
+def test_collector_timeouts_stay_inside_the_offload_open_run_bound(config_name: str) -> None:
+    """The offloader treats a run older than `open_run_max_hours` as closed whatever
+    its markers say (so a crashed run cannot strand). That is only safe while no
+    collector subprocess may outlive the bound: an explicit
+    `subprocess_timeout_seconds` above it would let a still-open run be copied to
+    the cold tier and wedge in cold_target_mismatch (2026-12-15)."""
+    config = json.loads((REPO_ROOT / config_name).read_text(encoding="utf-8"))
+    jobs = [job for job in config["jobs"] if job.get("enabled", True)]
+    bounds = [
+        float(DEFAULT_OPEN_RUN_MAX_HOURS if value is None else value)
+        for value in (
+            job.get("args", {}).get("open_run_max_hours")
+            for job in jobs
+            if job["job_type"] == "archive-offload"
+        )
+    ]
+    active_bounds = [bound for bound in bounds if bound > 0]  # 0 = guard off
+    if not active_bounds:
+        return
+    bound_seconds = min(active_bounds) * 3600
+    offenders = {
+        job["name"]: job["args"]["subprocess_timeout_seconds"]
+        for job in jobs
+        if job["job_type"] in COLLECTOR_JOB_TYPES
+        and job.get("args", {}).get("subprocess_timeout_seconds") is not None
+        and float(job["args"]["subprocess_timeout_seconds"]) + 3600 > bound_seconds
+    }
+    assert not offenders, (
+        f"{config_name}: collector jobs may outlive the offload open-run bound "
+        f"({min(active_bounds)} h): {offenders}. Raise open_run_max_hours on the "
+        "archive-offload jobs or lower the timeout."
+    )
 
 
 def test_redeploy_runner_appends_runner_output_to_runner_log() -> None:
