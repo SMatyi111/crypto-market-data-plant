@@ -19,6 +19,23 @@ Last updated: **2026-12-19**.
 
 ---
 
+## Fix - offload skips runs that are still open (PR, 2026-12-19; not deployed)
+
+`archive-offload-cold` judged eligibility from the run dir's start time only, so
+after `min_age_days` 4 -> 1 (2026-12-10) a rotate_at_midnight liquidation run
+(open 24-25 h) could be copied while its worker was still writing. Hit 2026-12-15:
+`bybit_perp_liquidations_solusdt/20261214_001842` grew after the copy and every
+hourly pass since ends in `cold_target_mismatch` (job status error). The fix: a
+run younger than `open_run_max_hours` (default 27 = the 25 h midnight-rotation
+subprocess limit + 2 h) moves only when its `metrics/summary.jsonl` ends in a
+non-progress row and nothing in it changed for 10 min; otherwise it is reported
+as `skipped_open_run` (not a failure, no index row). Older runs move as before,
+so a crashed run waits at most until the bound. Marker-less snapshot lanes
+(`deribit_options`, `binance_options_chain`, `hyperliquid_universe_positions`)
+move up to 3 h later than today. In-process runner code: live only after the
+owner's elevated runner restart. The wedged run still needs the owner's manual
+cold-tier repair (PR body); the code adds no self-heal of existing cold copies.
+
 ## OI receipt-order scoring correction (approved/deployed 2026-11-12)
 
 The audit's sparse curation has a reproduced cause: three fixed BTC/ETH/SOL raw
