@@ -7,6 +7,39 @@ git log + the merged PR descriptions; this file keeps the *why*.
 
 ---
 
+## 2026-12-18 - the "retention wipe" was a reader that knew one cold root; the real gaps are outages
+
+**What was claimed.** On 2026-12-08 a downstream reader reported raw for 2026-09-14..12-06
+as lost to hot-tier retention: every lane seemed to stop at about 2026-09-13 19:3x UTC.
+
+**Why it looked like that.** The reader hard-coded the hot tier plus
+`D:\market_archive_cold`. The cold root was repointed to `I:\market_archive_cold` on
+2026-09-17, so D:'s newest runs are from 2026-09-13 and its offload index ends
+2026-09-17T19:39Z; the I: index starts 2026-09-17T20:34Z. Neither root carries a
+marker naming the other, and the plant's own CLAUDE.md, README and layout doc still
+called D: the cold tier. D: alone reads as "offload died"; I: alone reads as "history
+starts 09-17".
+
+**How it was disproved (2026-12-18).** A lane-level scan of every tier: 47 lanes active
+in the window, 3,843 active lane-days, 0 without runs; 193,248 run dirs on I: and the
+same 193,248 on the J: mirror; the I: index matches the run dirs on disk 1:1; a seeded
+sample of 180 runs matches the index on both I: and J:. The only thing that can delete
+hot raw without a cold copy is the `cleanup` job with `apply: true`; it is
+`apply: false`.
+
+**What the scan did find** is collection outages, where nothing was ever written: the
+largest unrecorded one, 2026-11-16 ~18:30Z -> 11-17 00:55Z (6.0-6.4 h on every
+collector lane), started when the base Python 3.12 runtime the runner uses lost its
+standard library (`No module named 'encodings'`); a Python installer then rebooted the
+box and the runner could not start until 00:55Z. The registry had recorded ~4 h from
+21:02Z. The full list is in [`lanes.md`](lanes.md#coverage-gaps-on-record-2026-12-18-audit).
+
+**Lesson.** A tier move must leave a pointer the readers can follow, and the docs must
+change in the same session as the config. The docs now name both roots; a cold-root
+chain in the offload report is a design proposal in the 2026-12-18 audit, not built.
+
+---
+
 ## 2026-10-06 - the wallet-flow "silent stalls" were TWAP slices on a second endpoint
 
 **Why it looked like a stall.** A wallet that executes BTC/ETH through TWAP while
