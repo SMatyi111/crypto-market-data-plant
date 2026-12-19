@@ -206,9 +206,9 @@ over the lanes named.
 | 2026-11-12 22:26 -> 23:00 | all | 27.7 min + 6.3-10.1 min | planned shutdown + two update restarts |
 | 2026-11-13 01:59 -> 02:05 | all | 5.5 min | power-off by the OS |
 | **2026-11-16 ~18:30 -> 11-17 00:55** | **all collector lanes** | **6.0-6.4 h** (event holes 361-381 min on the reference lanes; run-start gaps 386-416 min on all 39 segment lanes; `deribit_options` 218 snapshots that day) | base Python 3.12 runtime broken (`No module named 'encodings'`), then an installer-initiated reboot; the runner could not start until 00:55 |
-| 2026-11-20 11:19 -> 11:33 | all REST/WS lanes | 13.3 min | box-wide DNS failure |
+| 2026-11-20 11:19 -> 11:33 | 43 jobs with DNS errors | 13.3 min on the reference lanes | box-wide DNS failure |
 | 2026-11-22 18:00 -> 18:42 | all | 7.4 + 3.6 + 12.5 min | three OS-upgrade restarts |
-| 2026-11-28 10:27 -> 10:53 | all | 25.9 min | box-wide DNS failure (restart-loop run dirs on the liquidation lanes) |
+| 2026-11-28 10:27 -> 10:53 | 43 jobs with DNS errors | 25.9 min on the reference lanes | box-wide DNS failure (restart-loop run dirs on the liquidation lanes) |
 | 2026-12-11 12:24-13:41 and 20:18-23:53 | 16 websocket trades lanes; `binance_depth`, `binance_depth_usdc` | 91 trades runs quarantined `excessive_clock_skew` (3-8 per lane, receive lag up to ~900 s) = curated trades holes; Binance spot depth without events for 117.5 / 112.8 min of 20:32-23:18 | cause not identified (no restart, no heartbeat gap) |
 | 2026-12-15 09:04 -> 09:43 | `deribit_options` | 7 consecutive empty snapshots | Deribit HTTP 503 |
 
