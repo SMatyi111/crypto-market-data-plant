@@ -392,15 +392,27 @@ def test_cli_handler_defaults_to_every_cohort_wallet_dry_run(tmp_path, capsys):
 
 def test_cli_handler_text_output_iso_window_and_naive_timestamp_rejected(tmp_path, capsys):
     cohort_path, node_root, source_root = _setup(tmp_path)
+    # The CLI handler has no `now` injection: it compares fill times with the wall
+    # clock. Under the 90-day default gate the fixed 2026-08-25 fixture fill turned
+    # skew-excluded on 2026-11-23 and this test went red on main by date alone. The
+    # gate is not under test here (test_fills_past_the_skew_gate_are_never_written
+    # pins it with an injected `now`), so pass explicit gates that give the same
+    # answer on any date: unbounded keeps the fill writable, zero excludes it.
     args = SimpleNamespace(
         node_root=node_root, cohort_path=cohort_path, source_root=source_root,
         cold_root=None, curated_root=None, wallet=[ADDRESS_A], start=GAP_START.isoformat(),
         end=(GAP_START + timedelta(hours=1)).isoformat(), apply=False, format="text",
-        max_clock_skew_ms=None, no_poller_guard=False,
+        max_clock_skew_ms=float("inf"), no_poller_guard=False,
     )
     cli.run_backfill_wallet_flow_from_node(args)
     out = capsys.readouterr().out
     assert "mode=dry-run" in out and ADDRESS_A in out and "missing=1" in out and "writable=1" in out
+    assert "skew_excluded=0" in out
+    args.max_clock_skew_ms = 0.0  # the handler must thread an explicit gate through
+    cli.run_backfill_wallet_flow_from_node(args)
+    out = capsys.readouterr().out
+    assert "missing=1" in out and "writable=0" in out and "skew_excluded=1" in out
+    args.max_clock_skew_ms = float("inf")
     args.start = "2026-08-25T00:47"  # naive: the lane's own rule is timezone-aware or nothing
     with pytest.raises(ValueError, match="timezone-aware"):
         cli.run_backfill_wallet_flow_from_node(args)

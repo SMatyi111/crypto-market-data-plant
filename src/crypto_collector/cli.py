@@ -1584,8 +1584,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--cold-root",
         type=Path,
         default=None,
-        help="Cold-tier raw root (the archive-offload cold_root, e.g. D:\\market_archive_cold\\raw\\market) "
-        "searched when a run has already been offloaded from the hot tier.",
+        help="ONE cold-tier raw root (the archive-offload cold_root) searched when a run has already been "
+        "offloaded from the hot tier. Live deployment: I:\\market_archive_cold\\raw\\market for runs offloaded "
+        "since 2026-09-17, D:\\market_archive_cold\\raw\\market for runs offloaded before.",
     )
     repromote_parser.add_argument(
         "--min-ratio",

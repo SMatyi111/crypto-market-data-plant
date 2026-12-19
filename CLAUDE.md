@@ -47,7 +47,11 @@ Resolved-work narrative: [`docs/HISTORY.md`](docs/HISTORY.md). Runbook:
 ## Environment facts (verified, don't rediscover)
 
 - Live archive root: `G:\market_archive` (NVMe). Old `D:\market_archive` =
-  read-only history; `D:\market_archive_cold` = offload cold tier.
+  read-only history. Cold tier = `I:\market_archive_cold` since 2026-09-17
+  (mirrored additively to J:); `D:\market_archive_cold` holds the cold runs
+  offloaded 2026-06-14..2026-09-17 and is static. A reader that needs the full
+  cold history must look at both roots (the 2026-12-08 "retention wipe" false
+  alarm came from a reader that knew only D:).
 - Binance USDT-M futures **websocket is blocked** from this box (acks SUBSCRIBE,
   zero frames); `fapi` REST works — hence the REST-polling perp lanes.
 - Coinbase BTC-USDC is delisted.
