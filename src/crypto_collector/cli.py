@@ -3002,8 +3002,18 @@ async def collect_hyperliquid_wallet_flow_segment(
     replayable = replay_summary.replayable
     replay_findings = list(replay_summary.findings)
     replay_summary_path = replay_summary.summary_path
+    durable_highwater_recorded: bool | str = False
+    if replayable and bool(getattr(args, "jsonl_fsync", True)):
+        # The run's files are closed (fsynced) and its verdict is on disk: carry
+        # its high-water into the state file so an offload before the next
+        # segment cannot hide it (see HyperliquidWalletFlowPoller.record_finished_run).
+        try:
+            durable_highwater_recorded = poller.record_finished_run(run_paths.base)
+        except OSError as exc:
+            durable_highwater_recorded = f"error: {type(exc).__name__}: {exc}"
     JsonlSink(run_paths.metrics, "summary.jsonl").write(
         {
+            "durable_highwater_recorded": durable_highwater_recorded,
             "wallet_count": len(cohort.wallets),
             "cohort_sha256": cohort.sha256,
             "prospective_start_at": cohort.prospective_start_at.isoformat(),

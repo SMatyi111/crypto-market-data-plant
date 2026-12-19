@@ -985,13 +985,17 @@ audit: about half of curated wallet-flow rows are repeats). The poller now also
 persists, per wallet, `durable_highwater_timestamp_ms` in `_collector_state.json`:
 the newest `userFillsByTime` timestamp of a run whose `metrics/replay_summary.json`
 says `replayable: true` (written after the run's files are closed and fsynced),
-carried forward as the max of the restored value and the start-up scan. It is
+carried forward as the max of the restored value and the start-up scan, and
+advanced once more at the end of a segment from that segment's own run when it is
+replayable and `jsonl_fsync` is on (`durable_recorded_run` in the state file,
+`durable_highwater_recorded` in `metrics/summary.jsonl`), so a lane outage longer
+than the offload age cannot hide the last run. It is
 never derived from prepared batches, unfinished runs or non-replayable runs. At
 start-up the cursor is `max(hot high-water, durable high-water)` minus the usual
 overlap; the hot dedup set is unchanged, so fills inside the overlap that only
 live in cold runs may repeat (at-least-once), never anything older. A missing or
 unreadable state file, a different `prospective_start_at`, or a value outside
-[floor, now] falls back to the previous behaviour, is logged, and is reported as
+[floor, now + 15 min] falls back to the previous behaviour, is logged, and is reported as
 `durable_state_status`; per wallet, `startup_highwater_source`
 (`hot_scan`/`durable_state`/`floor`) and `startup_highwater_timestamp_ms` record
 the start-up decision. A wallet without a durable value (e.g. newly added) still

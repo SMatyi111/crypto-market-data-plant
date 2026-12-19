@@ -33,6 +33,9 @@ DEFAULT_TWAP_EVERY_POLLS = 5
 # Slices older than the oldest hot run (+ margin) may already be stored in a run
 # that was offloaded to cold storage, which the start-up dedup scan cannot see.
 TWAP_DEDUP_HORIZON_MARGIN_MS = 6 * 3_600_000
+# A restored durable high-water further than this ahead of the local clock is
+# treated as invalid (fallback to the hot-scan high-water).
+DURABLE_FUTURE_TOLERANCE_MS = 15 * 60_000
 FILLS_ENDPOINT = "userFillsByTime"
 TWAP_ENDPOINT = "userTwapSliceFills"
 
@@ -155,6 +158,7 @@ def _scan_wallet_fills(
     source_root: Path | str,
     *,
     prospective_start_at: datetime,
+    run_names: set[str] | None = None,
 ) -> tuple[set[str], dict[str, int], dict[str, int]]:
     """`scan_durable_wallet_fills` plus the high-water of finished replayable runs.
 
@@ -172,6 +176,8 @@ def _scan_wallet_fills(
     if not root.exists():
         return seen, highwater, durable_highwater
     for run_dir in sorted(path for path in root.iterdir() if path.is_dir()):
+        if run_names is not None and run_dir.name not in run_names:
+            continue
         events_path = run_dir / "clean" / "events.jsonl"
         if not events_path.exists():
             continue
@@ -532,7 +538,40 @@ class HyperliquidWalletFlowPoller:
         snapshot["poll_history_error_count"] = self.poll_history_error_count
         snapshot["last_poll_history_error"] = self.last_poll_history_error
         write_wallet_flow_state(self.state_path, snapshot)
+        self._last_state_snapshot = snapshot
         return emitted, False
+
+    def record_finished_run(self, run_path: Path | str) -> bool:
+        """Advance the persisted durable high-water with this segment's own run.
+
+        Call only after the pipeline has closed (and fsynced) the run's files and
+        the replay verdict was written; a run whose `replay_summary.json` is not
+        `replayable: true` changes nothing. Without it the persisted value lags one
+        run: if the lane is down longer than the offload age, the last run would go
+        cold before any later start-up scan could read it. The rows are read back
+        from disk, never taken from prepared batches. Returns True when the state
+        file was rewritten.
+        """
+        snapshot = getattr(self, "_last_state_snapshot", None)
+        if snapshot is None:
+            return False
+        _, _, durable = _scan_wallet_fills(
+            Path(run_path).parent,
+            prospective_start_at=self.cohort.prospective_start_at,
+            run_names={Path(run_path).name},
+        )
+        changed = False
+        for address, stamp in durable.items():
+            if address not in self.per_wallet:
+                continue
+            if stamp > self.durable_highwater.get(address, stamp - 1):
+                self.durable_highwater[address] = stamp
+                self.per_wallet[address]["durable_highwater_timestamp_ms"] = stamp
+                changed = True
+        if changed:
+            snapshot["durable_recorded_run"] = Path(run_path).name
+            write_wallet_flow_state(self.state_path, snapshot)
+        return changed
 
     @property
     def twap_deferred_count(self) -> int:
@@ -787,7 +826,9 @@ def _restore_durable_highwater(
     if _parse_datetime(payload.get("prospective_start_at")) != cohort.prospective_start_at:
         return {}, "prospective_start_mismatch"
     floor_ms = int(cohort.prospective_start_at.timestamp() * 1000)
-    now_ms = int(clock().astimezone(UTC).timestamp() * 1000)
+    # Exchange stamps may run slightly ahead of a lagging local clock; anything
+    # further ahead is not trusted (it would skip real fills).
+    now_ms = int(clock().astimezone(UTC).timestamp() * 1000) + DURABLE_FUTURE_TOLERANCE_MS
     cohort_addresses = {wallet.address for wallet in cohort.wallets}
     restored: dict[str, int] = {}
     present = False
