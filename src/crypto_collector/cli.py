@@ -145,6 +145,7 @@ from .pipeline import (
 from .offload import (
     OffloadLaneSpec,
     OffloadReport,
+    DEFAULT_OPEN_RUN_MAX_HOURS,
     offload_accounted_runs,
     write_offload_report_latest,
 )
@@ -1331,6 +1332,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=0,
         help="Maximum aged unaccounted runs to classify per pass. Zero disables "
         "writes while still reporting candidates when an age is configured.",
+    )
+    offload_parser.add_argument(
+        "--open-run-max-hours",
+        type=float,
+        default=DEFAULT_OPEN_RUN_MAX_HOURS,
+        help="Runs younger than this (from their start time) are skipped as "
+        "skipped_open_run until their metrics/summary.jsonl carries the final row; "
+        "older runs move as before. Default covers the 25 h rotate_at_midnight "
+        "subprocess limit plus margin. 0 disables the guard.",
     )
     offload_parser.add_argument("--apply", action="store_true")
     offload_parser.add_argument(
@@ -4387,6 +4397,7 @@ def _execute_ops_job_inprocess(job: JobSpec) -> JobExecutionResult | str | None:
             f" backstopped={report.backstopped_count}"
             f" backstop_failed={report.backstop_failed_count}"
             f" stuck_unaccounted={report.stuck_unaccounted_count}"
+            f" skipped_open={report.skipped_open_run_count}"
         )
     raise ValueError(f"Unsupported job_type: {job.job_type}")
 
@@ -5080,6 +5091,8 @@ def _job_args(job: JobSpec) -> SimpleNamespace:
                 "quarantine_unaccounted_after_days"
             ),
             quarantine_unaccounted_limit=raw_args.get("quarantine_unaccounted_limit", 0),
+            # Open-run guard bound (hours since run start); 0 disables it.
+            open_run_max_hours=raw_args.get("open_run_max_hours", DEFAULT_OPEN_RUN_MAX_HOURS),
             apply=raw_args.get("apply", False),
             # Where offload_report_latest.json lands for the health report; same
             # config key + default the collector lanes use for their ops_root.
@@ -5249,6 +5262,7 @@ def run_archive_offload(args: argparse.Namespace) -> OffloadReport:
         quarantine_unaccounted_after_days=args.quarantine_unaccounted_after_days,
         quarantine_unaccounted_limit=args.quarantine_unaccounted_limit,
         apply=args.apply,
+        open_run_max_hours=getattr(args, "open_run_max_hours", DEFAULT_OPEN_RUN_MAX_HOURS),
     )
     # Persist BEFORE printing or the failed-moves raise below: the report must be
     # health-readable even (especially) when this execution fails. A write
@@ -5273,6 +5287,7 @@ def run_archive_offload(args: argparse.Namespace) -> OffloadReport:
         print(f"backstopped_count={report.backstopped_count}")
         print(f"backstop_failed_count={report.backstop_failed_count}")
         print(f"stuck_unaccounted_count={report.stuck_unaccounted_count}")
+        print(f"skipped_open_run_count={report.skipped_open_run_count}")
         print(f"findings={','.join(report.findings) if report.findings else 'none'}")
         for lane in report.lanes:
             if lane.scanned_count or lane.stuck_unaccounted_count:
@@ -5282,6 +5297,7 @@ def run_archive_offload(args: argparse.Namespace) -> OffloadReport:
                     f" backstop_candidates={lane.backstop_candidate_count}"
                     f" backstopped={lane.backstopped_count}"
                     f" stuck={lane.stuck_unaccounted_count}"
+                    f" skipped_open={lane.skipped_open_run_count}"
                 )
     # Unlike the report-only maintenance jobs, this one DELETES hot data after
     # verification — a verify/copy failure must register as a job failure in the

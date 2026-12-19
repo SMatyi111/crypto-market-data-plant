@@ -928,7 +928,7 @@ def test_ops_job_archive_offload_persists_report_and_reports_counts(tmp_path: Pa
 
     assert message == (
         "archive offload completed; status=warn moved=0 failed=0 "
-        "backstopped=0 backstop_failed=0 stuck_unaccounted=1"
+        "backstopped=0 backstop_failed=0 stuck_unaccounted=1 skipped_open=0"
     )
     payload = json.loads(
         (ops_root / OFFLOAD_REPORT_FILENAME).read_text(encoding="utf-8")

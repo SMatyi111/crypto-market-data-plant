@@ -46,6 +46,27 @@ _PARTIAL_DIRNAME = ".offload_partial"
 
 OFFLOAD_INDEX_FILENAME = "_offload_index.jsonl"
 
+# Open-run guard. Eligibility is judged from the run dir's START time, but a
+# day-bounded (rotate_at_midnight) lane's run stays open for ~24-25 h, and a sparse
+# lane only notices its midnight deadline on the next frame. With min_age_days 1
+# the offloader copied two still-open liquidation runs (2026-12-13, 2026-12-15);
+# the second grew after the copy and wedged in cold_target_mismatch. A run younger
+# than this bound is moved only once it carries its finalization marker. Past the
+# bound it moves as before, so a crashed run that never finalized cannot strand.
+# Default = the longest legitimate run the runner allows (a rotate_at_midnight
+# subprocess is killed at cli._MIDNIGHT_ROTATION_TIMEOUT_SECONDS = 90,000 s = 25 h,
+# and the run dir is created after the subprocess starts) plus a 2 h margin.
+# tests/test_offload.py pins the two constants together.
+DEFAULT_OPEN_RUN_MAX_HOURS = 27.0
+
+# A finalized run may still receive its post-segment files for a short while
+# (the collector writes the final metrics row, closes its sinks, then replays the
+# run into metrics/replay_summary.json). Treat a finalized run as closed only once
+# nothing in it has changed for this long.
+_CLOSED_RUN_SETTLE_SECONDS = 600.0
+
+SKIPPED_OPEN_RUN_ACTION = "skipped_open_run"
+
 # Latest offload report, persisted to the ops root after every execution so the
 # health surface can read offload state. The report object itself used to be
 # discarded after a one-line job log entry, which hid a 14k-run stuck cohort
@@ -142,6 +163,7 @@ class OffloadLaneStatus:
     backstopped_count: int = 0
     stuck_unaccounted_count: int = 0
     stuck_examples: list[str] = field(default_factory=list)
+    skipped_open_run_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -167,6 +189,10 @@ class OffloadReport:
     findings: list[str]
     lanes: list[OffloadLaneStatus]
     runs: list[OffloadRunStatus]
+    # Past min_age but possibly still being written (see DEFAULT_OPEN_RUN_MAX_HOURS).
+    # Not a failure: these move on a later pass once finalized or past the bound.
+    skipped_open_run_count: int = 0
+    open_run_max_hours: float = DEFAULT_OPEN_RUN_MAX_HOURS
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -185,6 +211,8 @@ class OffloadReport:
             "backstopped_count": self.backstopped_count,
             "backstop_failed_count": self.backstop_failed_count,
             "stuck_unaccounted_count": self.stuck_unaccounted_count,
+            "skipped_open_run_count": self.skipped_open_run_count,
+            "open_run_max_hours": self.open_run_max_hours,
             "findings": self.findings,
             "lanes": [lane.to_dict() for lane in self.lanes],
             "runs": [run.to_dict() for run in self.runs],
@@ -213,8 +241,20 @@ def offload_accounted_runs(
     quarantine_unaccounted_after_days: float | None = None,
     quarantine_unaccounted_limit: int = 0,
     apply: bool = False,
+    open_run_max_hours: float = DEFAULT_OPEN_RUN_MAX_HOURS,
 ) -> OffloadReport:
     checked_at = datetime.now(tz=UTC)
+
+    if (
+        isinstance(open_run_max_hours, bool)
+        or not isinstance(open_run_max_hours, (int, float))
+        or not isfinite(open_run_max_hours)
+        or open_run_max_hours < 0
+    ):
+        raise ValueError("open_run_max_hours must be a non-negative number (0 disables the guard)")
+    # Runs that started before this instant are past the longest legitimate run
+    # and are treated as closed whatever their markers say (crashed runs included).
+    open_run_cutoff = checked_at - timedelta(hours=float(open_run_max_hours))
 
     if quarantine_unaccounted_after_days is not None:
         if (
@@ -256,6 +296,7 @@ def offload_accounted_runs(
     backstopped_count = 0
     backstop_failed_count = 0
     stuck_total = 0
+    skipped_open_run_count = 0
     budget = max(0, int(limit))
     backstop_budget = int(quarantine_unaccounted_limit)
 
@@ -306,6 +347,21 @@ def offload_accounted_runs(
             scanned_run_count += 1
             lane_status.scanned_count += 1
             run_key = str(run_dir)
+
+            # Before the accounting gate: an open run is neither stuck nor a
+            # backstop candidate, and it must never be copied (a copy that the
+            # writer then outgrows wedges in cold_target_mismatch for good).
+            if started_at >= open_run_cutoff and _run_may_be_open(run_dir, checked_at):
+                skipped_open_run_count += 1
+                lane_status.skipped_open_run_count += 1
+                runs.append(
+                    OffloadRunStatus(
+                        run_path=run_key,
+                        lane=lane.source,
+                        action=SKIPPED_OPEN_RUN_ACTION,
+                    )
+                )
+                continue
 
             if accounted is not None and run_key not in accounted:
                 is_backstop_candidate = (
@@ -384,6 +440,9 @@ def offload_accounted_runs(
 
     if stuck_total:
         findings.append(f"stuck_unaccounted_runs:{stuck_total}")
+    if skipped_open_run_count:
+        # Informational only: it does not change the status (not a failure).
+        findings.append(f"skipped_open_runs:{skipped_open_run_count}")
     if backstop_failed_count:
         findings.append(f"unaccounted_backstop_failures:{backstop_failed_count}")
     if eligible_count == 0:
@@ -416,6 +475,8 @@ def offload_accounted_runs(
         findings=findings,
         lanes=lane_statuses,
         runs=runs,
+        skipped_open_run_count=skipped_open_run_count,
+        open_run_max_hours=float(open_run_max_hours),
     )
 
 
@@ -587,6 +648,64 @@ def _load_index_run_paths(path: Path, cache: dict[str, set[str]]) -> set[str]:
                 run_paths.add(str(run_path))
     cache[key] = run_paths
     return run_paths
+
+
+def _run_may_be_open(run_dir: Path, checked_at: datetime) -> bool:
+    """True unless the run carries its finalization marker AND has been quiet for
+    _CLOSED_RUN_SETTLE_SECONDS. Only called for runs younger than the open-run bound.
+
+    The marker is the run's metrics/summary.jsonl ending in a row that is not a
+    progress row. CollectorPipeline appends `partial: true` progress rows every
+    `metrics_flush_every` frames (a sparse lane may write none for a whole day) and
+    writes the final `partial: false` row in its shutdown path; the wallet-flow
+    and backfill writers append one summary row only when the run is done. So an
+    open run has no summary.jsonl or ends in a `partial: true` row; a hard-killed
+    run looks the same and is released by the age bound instead. File mtimes alone
+    cannot tell an open sparse run from a closed one (no frame for hours is normal
+    on a liquidation lane), so a quiet period is required only in addition to the
+    marker, to let the post-segment replay summary land before the copy.
+    """
+    if not _has_final_summary_row(run_dir / "metrics" / "summary.jsonl"):
+        return True
+    newest_mtime = _newest_mtime(run_dir)
+    if newest_mtime is None:
+        return False
+    return checked_at.timestamp() - newest_mtime < _CLOSED_RUN_SETTLE_SECONDS
+
+
+def _has_final_summary_row(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, 2)
+            size = handle.tell()
+            # Rows are small (a few hundred bytes); the tail holds the last one.
+            handle.seek(max(0, size - 65536))
+            tail = handle.read()
+    except OSError:
+        return False
+    if not tail.endswith(b"\n"):
+        # Empty file, or a torn last line from a killed writer: not finalized.
+        return False
+    lines = [line for line in tail.splitlines() if line.strip()]
+    if not lines:
+        return False
+    try:
+        row = json.loads(lines[-1])
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return False
+    return isinstance(row, dict) and row.get("partial") is not True
+
+
+def _newest_mtime(root: Path) -> float | None:
+    newest: float | None = None
+    for path in root.rglob("*"):
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if newest is None or mtime > newest:
+            newest = mtime
+    return newest
 
 
 def _parse_run_started_at(path: Path) -> datetime | None:
