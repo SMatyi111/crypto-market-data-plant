@@ -1371,6 +1371,9 @@ def build_health_report(
             "backstop_candidate_count": offload_payload.get("backstop_candidate_count"),
             "backstopped_count": offload_payload.get("backstopped_count"),
             "backstop_failed_count": offload_payload.get("backstop_failed_count"),
+            # Runs past min_age that may still be written; not a failure. None on
+            # reports written before the open-run guard existed.
+            "skipped_open_run_count": offload_payload.get("skipped_open_run_count"),
             "stuck_unaccounted_count": stuck_count,
             "stuck_unaccounted_baseline": stuck_unaccounted_baseline,
             "findings": offload_findings if isinstance(offload_findings, list) else [],
