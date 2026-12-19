@@ -31,8 +31,8 @@ hot raw without a cold copy is the `cleanup` job with `apply: true`; it is
 largest unrecorded one, 2026-11-16 ~18:30Z -> 11-17 00:55Z (6.0-6.4 h on every
 collector lane), started when the base Python 3.12 runtime the runner uses lost its
 standard library (`No module named 'encodings'`); a Python installer then rebooted the
-box and the runner could not start until 00:55Z. The registry had recorded ~4 h from
-21:02Z. The full list is in [`lanes.md`](lanes.md#coverage-gaps-on-record-2026-12-18-audit).
+box and the runner could not start until 00:55Z. An earlier operator note had put it at
+~4 h from 21:02Z. The full list is in [`lanes.md`](lanes.md#coverage-gaps-on-record-2026-12-18-audit).
 
 **Lesson.** A tier move must leave a pointer the readers can follow, and the docs must
 change in the same session as the config. The docs now name both roots; a cold-root
