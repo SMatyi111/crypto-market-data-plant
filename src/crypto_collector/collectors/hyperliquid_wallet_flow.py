@@ -812,8 +812,9 @@ def _restore_durable_highwater(
 
     Anything doubtful falls back to the hot-scan behaviour (re-emit rather than
     skip): a missing or unreadable file, a different prospective boundary, or a
-    value outside [cohort floor, now]. Only addresses in the current cohort are
-    restored, so a newly added wallet still starts from the floor.
+    value outside [cohort floor, now + DURABLE_FUTURE_TOLERANCE_MS]. Only addresses
+    in the current cohort are restored, so a newly added wallet still starts from
+    the floor.
     """
     try:
         payload = json.loads(Path(state_path).read_text(encoding="utf-8"))
