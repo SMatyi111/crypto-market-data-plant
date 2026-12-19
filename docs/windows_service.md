@@ -217,14 +217,19 @@ third of promoted runs on every trades/depth lane; see the 2026-09-07 audit in
 
 ```powershell
 # Dry run: which runs are short (promoted_rows < 98 % of raw clean rows) and
-# what would happen. Reads raw from the hot tier, then the cold tier.
+# what would happen. Reads raw from the hot tier, then the ONE cold root given.
+# Cold tier = I:\market_archive_cold since 2026-09-17 (mirrored to J:); runs
+# offloaded 2026-06-14..2026-09-17 are under D:\market_archive_cold (static).
+# The CLI takes a single --cold-root today: run once with I: for runs offloaded
+# after 2026-09-17 and once with D: for runs offloaded before; a run whose raw
+# is on neither the hot tier nor the given root is skipped, never edited.
 market-data-plant repromote-short-runs --target-root G:\market_archive\curated\research\trades_replayable `
-  --lane hyperliquid_wallet_flow --cold-root D:\market_archive_cold\raw\market
+  --lane hyperliquid_wallet_flow --cold-root I:\market_archive_cold\raw\market
 
 # Apply (owner-gated per lane): delete the run's curated part-files, re-promote
-# every raw row, append a superseding _promotion_index row.
+# every raw row, append a superseding _promotion_index row. Same single-root rule.
 market-data-plant repromote-short-runs --target-root G:\market_archive\curated\research\trades_replayable `
-  --lane hyperliquid_wallet_flow --cold-root D:\market_archive_cold\raw\market --apply
+  --lane hyperliquid_wallet_flow --cold-root I:\market_archive_cold\raw\market --apply
 ```
 
 Safety properties: a run is skipped (never partially edited) when any of its

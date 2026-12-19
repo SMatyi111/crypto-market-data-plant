@@ -110,7 +110,9 @@ The maintainer deployment runs on a Windows workstation with archive root
 `G:\market_archive` (NVMe — cut over from `D:\market_archive` on 2026-06-08
 because the D: disk couldn't keep up with concurrent collection; the old D:
 tree is retained read-only as history). Aged raw runs are verify-moved to a
-cold tier at `D:\market_archive_cold` by the `archive-offload` ops job. If an
+cold tier by the `archive-offload` ops job: cold tier = `I:\market_archive_cold`
+since 2026-09-17 (mirrored additively to J:); `D:\market_archive_cold` holds the
+cold runs offloaded 2026-06-14..2026-09-17 and is static. If an
 interrupted run remains outside both promotion and quarantine indexes through
 the full offload-age window, the same job writes a bounded diagnostics bundle,
 classifies it as `aged_unaccounted`, and only then permits the existing
@@ -331,8 +333,9 @@ market-data-plant quarantine-runs --source-root G:\market_archive\raw\market\bin
 market-data-plant promote-replayable --source-root G:\market_archive\raw\market\binance_depth --target-root G:\market_archive\curated\research\market_replayable
 market-data-plant research-manifest --archive-root G:\market_archive --output-root G:\market_archive\curated\research\manifests
 market-data-plant cleanup --raw-days 14
-# repair runs promoted from a partial segment (dry-run; add --apply per lane after reading the report)
-market-data-plant repromote-short-runs --target-root G:\market_archive\curated\research\trades_replayable --cold-root D:\market_archive_cold\raw\market
+# repair runs promoted from a partial segment (dry-run; add --apply per lane after reading the report).
+# --cold-root takes ONE root: I:\... for runs offloaded since 2026-09-17, D:\... for runs offloaded before.
+market-data-plant repromote-short-runs --target-root G:\market_archive\curated\research\trades_replayable --cold-root I:\market_archive_cold\raw\market
 ```
 
 The quarantine → promote chain is per-lane: point `--source-root` at any lane

@@ -8,7 +8,7 @@ changes scope or state. Companion docs:
 - [`STANDARDS.md`](STANDARDS.md) — the data contract (schemas, replayability, retention)
 - [`docs/HISTORY.md`](docs/HISTORY.md) — resolved-work narrative (what was fixed, and why)
 
-Last updated: **2026-11-15**.
+Last updated: **2026-12-19**.
 
 > **Operating mode — safe shaping (owner directive, 2026-07-04).** No extended
 > building on Claude's initiative: no new venues, lanes, or instruments, no big
@@ -57,7 +57,8 @@ after reboot. Bybit BTC depth and Binance perp trades had initially encountered
 reused-PID stale locks; the post-reboot record reports recovery, and both workers
 have fresh running heartbeats in the November 15 check. No PID kill, manual lock
 deletion or plant restart was performed for this verification. Next scheduled
-operations audit: November 17; historical OI repair remains a separate decision.
+operations audit: November 17 (DONE LATE 2026-12-18, see Dated operational checks);
+historical OI repair remains a separate decision.
 
 Documentation-closeout CI exposed an existing lease contention test assumption:
 Python 3.11 twice refused all six concurrent callers, with no successful claim.
@@ -752,8 +753,94 @@ the same restart.
 | ~~2026-07-15~~ DONE 07-16 | **The 07-05 orphan wave crossed the offload fence as predicted**: `stuck_unaccounted=17,519` (forecast ~17.5k), `failed=0`. Health's sole finding is the expected `offload_stuck_above_baseline:17519`; the queued cleanup/backstop decision remains open. |
 | ~~2026-06-19~~ DONE 06-24 | The 06-17 `robocopy /MINAGE:3` move never finished (~88% of partitions still on G:), leaving G: at **3.9 GB free**. First retry (06-22) was killed by the Bash tool's 10-min timeout after freeing ~57 GB. Relaunched **detached via `Start-Process`** (pid 48444) so it survives session/tool teardown -> **COMPLETED 2026-06-24 16:19, FAILED: 0** (45.29 M files / 555 GB moved G:->`D:\market_archive_cold`). **G: now 489 GB free.** D: holds 113,407 normalized partitions (full set). 1 partition / 2 parquet files remain on G: -- robocopy *skipped* them (already byte-present on D: from the 06-17 partial), so redundant not stranded; immaterial (489 GB free). Lesson: long-running moves must be detached, never run inside a Bash call (10-min cap). |
 | ~~2026-07-26~~ DONE 08-01 | **Text raw offload wired for the next restart.** `archive-offload-text` is enabled in `ops.live.local.json` with the indexed promotion/quarantine gate, preserve-first aged-run backstop, byte-verified cold move, and `write_report:false` so it cannot replace the market health report. It remains inert until the guarded elevated runner restart. |
+| ~~2026-11-17~~ DONE LATE 12-18 | Weekly ops audit, 31 days overdue; record under **Last ops audit** below. |
+| 2026-12-25 | Next weekly ops audit. Check first: `archive-offload-cold` status, the wedged SOL liquidation run, G: free vs the ~2027-01-05 red-line date. |
 
-**Last ops audit:** 2026-11-10, read-only around 17:09-17:12 UTC. Built-in health
+**Last ops audit:** 2026-12-18, read-only, 20:39-21:05 UTC (one auditor per subsystem;
+the overdue Nov17 audit, done 31 days late). Runner pid 56456 since the **owner restart
+2026-12-10 11:56:24 UTC**, which deployed one config change not recorded here before:
+`archive-offload-cold` `min_age_days` 4 -> 1 (live file only; the `.bak-20261208-owner-age1`
+backup is byte-identical to the age-4 one). Live checkout `b1af943` == `origin/main`,
+clean. Health `warn`, sole finding `job_error:archive-offload-cold`; heartbeat ~1 s;
+166 jobs, 43 managed workers fresh. **Jobs:** since the restart 157,419 success / 206
+error (99.869 %; 99.926 % without the offload job); last 24 h 19,133 / 28 (99.854 %;
+99.974 % without it) vs the 11-10 baseline 19,029 / 12 (99.937 %). 107 of the 116
+non-offload errors are the eight Binance fapi REST lanes (RemoteDisconnected, 10054,
+SSL EOF), baseline level. Since the 11-10 audit: 715,426 / 49,879 (93.48 %), 45,742 of
+the errors on 11-16.
+
+**The 2026-12-08 "retention wipe 09-14..12-06" claim is a FALSE ALARM (verified).** For
+2026-09-14..12-06: 47 active lanes, 3,843 active lane-days, 0 without runs; 193,248 run
+dirs on the I: cold tier and the same 193,248 on the J: mirror (+105 never-offloaded
+leaderboard runs on G:); the I: index (214,758 rows) matches the run dirs on disk 1:1;
+seeded sample of 180 runs matches the index on I: and J:. It was raised by a reader
+that knows only the old cold root `D:\market_archive_cold` (newest runs 2026-09-13,
+index last `moved_at` 2026-09-17T19:39Z): the cold root moved D: -> I: on 2026-09-17,
+and this repo's docs still named D: (corrected in this PR). Only `cleanup` with
+`apply: true` can delete hot raw without a cold copy; it is `apply: false`.
+
+**Open finding: `archive-offload-cold` errors on every hourly pass since 2026-12-15
+00:23 UTC** (89 consecutive to 12-18 20:23; still `error` at 2026-12-19 14:08, counter
+107 error / 101 success since the restart). `bybit_perp_liquidations_solusdt/20261214_001842`
+was copied at age 24.08 h while its day-run was still open (it closed 00:30:32): the
+index row says moved (3 files, 543,430 B), the cold copy (also on J:) is a strict prefix
+missing 1 event, 1 raw message and `metrics/summary.jsonl`; the complete hot copy
+(4 files, 544,396 B) is kept and every pass reports `cold_target_mismatch`. The other
+94-103 runs per pass still move. First hit 12-13 00:28 on run `20261212_000601`
+self-healed (resumed delete 01:30). Root cause (verified in code): eligibility is the
+run-dir start time vs `min_age_days` only (`offload.py` 302-305); the liquidation lanes
+are `age_only` 24 h day-runs that rotate on the first event after midnight, so at 1 day
+an open run qualifies; at 4 days it could not. Why the hot delete failed (open files
+in the live worker) is inferred, not verified. Code fix: separate PR (branch
+`claude/offload-skip-open-runs`). Until then the steady error hides any new failed move.
+
+**Open finding: Hyperliquid wallet-flow re-emits old fills after offload (verified).**
+The per-segment start-up scan rebuilds dedup and high-water from hot runs only; once a
+wallet's last target fill leaves the hot tier the poller restarts at the 2026-08-09
+floor. Curated wallet-flow (`instrument=BTC|ETH|SOL`): 1,785,525 rows, 899,004 distinct
+trade_ids = **49.7 % duplicate rows**. Pre-dates 12-10 (about a 4-day cycle), daily since
+the 1-day gate (40-58 k repeat rows/day). Fix: separate PR (branch
+`claude/wallet-flow-reemit`); curated dedup repair is owner-gated; readers must
+dedupe on `trade_id` meanwhile.
+
+**Outages since 11-10 (verified from job_runs, runner.log and the System log; listed
+per lane in `docs/lanes.md`):** unrecorded **2026-11-16 18:30 -> 11-17 00:55 UTC**,
+6.0-6.4 h on every collector lane: the base Python 3.12 runtime lost its standard
+library (`No module named 'encodings'`), 45,691 failed job runs with the heartbeat still
+`running`, then a Python 3.13 installer rebooted the box at 21:01 and the runner could
+not start until 00:55 (the installer as cause of the breakage is inferred). Shorter:
+reboots 11-12 (BSOD 0x133 15:59, then planned shutdown + update restarts 22:26-23:00,
+~34 min), 11-13 (5.7 min), 11-22 (three upgrade restarts, ~20 min down); box-wide DNS
+11-20 (~20 min) and 11-28 (~40 min); **12-11** stall episodes 12:24-13:41 and
+20:18-23:53 (91 trades runs quarantined for clock skew, Binance spot depth 113-118 min
+without events), cause unknown. Last OS boot 2026-11-22 18:34.
+
+**Lanes:** 47 of 47 fresh, promotion backlog 0 on all 39 promoted lanes, 0 unscored runs
+older than 6 h. `okx_perp_liquidations` 7-day quarantine ratio **0.234, above the 0.20
+threshold** (14 d: 39.3 % of detail rows late, BTC-USDT-SWAP 54.0 %; rows kept in
+quarantine). Binance spot BTCUSDT: **915,664 trade ids missing** in 14 d (1.18 %, 43 runs
+kept out of curated). Deribit snapshots 281-285/day vs 288 (structural, ~305 s period)
+plus 7 empty on 12-15 (HTTP 503). OI clean since v20: 14 d 845,770 / 850,551 / 850,295
+clean events BTC/ETH/SOL, 0 quarantined; the 09-22..11-11 curated hole is unchanged.
+
+**Disk (verified, decimal GB):** G: 277.05 GB free at 20:56 (258.6 GiB re-read
+2026-12-19 14:20). The hot tier is already one day, so **that lever is spent**; the
+persistent burn is ~6.4 GB/day (curated ~4.0): below the 8 % red line about
+**2027-01-05**, full about **2027-01-31** (12-24 / 01-19 if the 12-03..05 spike repeats).
+I:/J: 7,509.56 / 7,511.88 GB free: full about **2027-04-01** at the 30-day 72.5 GB/day
+(range 2027-03-19..04-15); the 09-17 estimate was 389 days. Raw ingest 63.7 GB/day last
+week vs 53.7 in the 11-10 week (+19 %), 125-139 on 12-03..05. Mirror: SHA-256 verify
+last ran 2026-09-19; legacy D: raw (2.727 TB, 06-08..09-13) has no second copy.
+
+**Tests:** `main` has failed one test by date alone since 2026-11-23 (wallet-flow CLI
+text-output test: a fixed 2026-08-25 fixture fill against the wall clock under the
+90-day skew gate); last CI run 2026-11-15, green. Fixed in this audit's PR (explicit
+gates in the test, production unchanged). Also: 42 corrupt 186-byte June funding parquet
+files still present; the live scheduled task has a 15-minute repetition trigger that
+`install_startup_task.ps1` does not create. No restart, config change, deletion or write
+outside scratch. Next weekly audit **2026-12-25**.
+
+**Previous ops audit:** 2026-11-10, read-only around 17:09-17:12 UTC. Built-in health
 `ok`, no findings, 166 jobs, 43 fresh managed workers; G: 590.6 GiB free. Last 24 h:
 19,029 success / 12 errors (99.937%); affected Binance and Deribit jobs subsequently
 succeeded. Since Nov2 restart metadata: 1,000 errors, including 884 on Nov8,
@@ -774,7 +861,8 @@ The Nov5-6 hourly-file hole is filled; this is not per-block completeness proof.
 Liquidation tags and misc_events remain unavailable from that source. Detailed
 local evidence is in the Second Brain `04 - Logs/plant-audit-20261110/REPORT.md`.
 No plant restart, source mutation or protected research read. Next weekly audit
-Nov17; OI diagnosis before discretionary factory expansion.
+Nov17 (DONE LATE 2026-12-18, 31 days overdue); OI diagnosis before discretionary
+factory expansion (done: v20, deployed 2026-11-12).
 
 **Previous ops audit:** 2026-10-24 - read-only except the live-checkout pull, ~15:30-16:30 UTC.
 Health: runner `running`, heartbeat fresh, 166 jobs; 24 h 19,372 success / 3 error
@@ -1547,11 +1635,60 @@ owner ask (safe-shaping directive above).
 Decisions waiting on the owner; agents must not act on these without an explicit OK
 (see `CLAUDE.md` Governance):
 
+**New from the 2026-12-18 audit (none decided; evidence in the audit record above):**
+
+- **Unwedge `bybit_perp_liquidations_solusdt/20261214_001842`.** Remove (or set aside)
+  the partial 3-file cold copy on the I: cold tier, and its copy on the J: mirror, so
+  the next `archive-offload-cold` pass re-copies the complete hot run and appends a
+  superseding index row. A deletion on the Deep pair, hence owner. Until then the job
+  reports `error` every hour.
+- **Stop the open-run race: deploy the offload fix or the config-only mitigation.**
+  (A) merge the code fix (branch `claude/offload-skip-open-runs`) and restart the
+  runner to deploy it (in-process code); or (B) config only: per-lane
+  `"min_age_days": 2` on the six liquidation lanes of `archive-offload-cold`
+  (`bybit_perp_liquidations_{btcusdt,ethusdt,solusdt}`, `okx_perp_liquidations`,
+  `binance_perp_liquidations`, legacy `bybit_perp_liquidations`; `OffloadLaneSpec`
+  already supports it, `kalshi_crypto_quotes` uses 3), then a restart. Two hits in the
+  8 days since 4 -> 1.
+- **Curated wallet-flow dedup repair.** 49.7 % duplicate rows in
+  `trades_replayable/source=hyperliquid/instrument=BTC|ETH|SOL`. Repair = dedupe on
+  `trade_id` keeping the earliest `received_at`, after the re-emission fix (branch
+  `claude/wallet-flow-reemit`) is merged and deployed. Rewrites curated data, hence owner.
+- **What leaves G: before about 2027-01-05** (8 % red line; full about 2027-01-31).
+  Candidates, cheapest first: ~474 GB of static non-plant folders (readers not checked;
+  archive moves); prune research manifest snapshots (~23 GB, +0.3 GB/day); offload
+  `limitless_books` (36.6 GB once, config + restart); start the curated cold tier
+  (option B above, needs a STANDARDS change).
+- **Cold-tier compression or capacity before about March 2027** (I:/J: full about
+  2027-04-01, range 03-19..04-15). Cold raw is plain JSONL; samples compress 8-38x with
+  zlib. Compress at offload (STANDARDS / layout change), stop keeping `clean/events.jsonl`
+  in cold for promoted runs, or add capacity (money).
+- **Guard for the shared base Python interpreter.** The runner runs on the per-user
+  base Python 3.12 that broke on 2026-11-16 (6.0-6.4 h outage). Options: a check that the
+  plant venv's base interpreter imports `encodings` before any Python installer/repair
+  runs, or a private interpreter for the plant.
+- **May an existing scheduled check run the read-only `health` CLI and alert?** Active
+  alerting was declined on 2026-06-11; without it the 11-16 outage (heartbeat
+  `running`, every launch failing) and the offload red are seen only when someone looks.
+  Proposal: an existing scheduled check runs `health --format json` and pushes on
+  error-tier findings; no new service.
+- **42 corrupt 186-byte June funding parquet files** (`funding/.../instrument=BTCUSDT`,
+  event dates 2026-06-19..06-23) are still present; likely debris of retried promotions
+  (not verified). Delete or move out after checking sibling part files.
+- **Legacy D: cold raw has no second copy** (126,260 market + 2,783 text runs,
+  2026-06-08..09-13, 2.727 TB sized 2026-09-19; D: 7.3 % free). Mirror it to J:
+  (pending since 2026-09-19) or accept single copy.
+- **Mirror hash verification.** The I: -> J: mirror's SHA-256 `-Verify` last ran
+  2026-09-19; the robocopy also copies `.offload_partial` staging (14 stale entries on
+  J:). Schedule a periodic verify and exclude the staging dirs (script change).
+
 - **DONE 2026-10-24 (option A, owner OK): DataPolygon V5-V7 (523.8 GiB, 294,338 files)
   moved to `I:/reference-data/`, SHA-256 verified both sides (0 mismatches), G: copies
   replaced by junctions, added to `pair-mirror-daily`; G: 667 GiB free. `hyperliquid_node`
   stays on G: (~30 study readers, written daily). B (curated cold tier) still worth
-  designing by ~January 2027: at ~4.7 GiB/day G: is full again ~mid-March 2027.** Original item:
+  designing by ~January 2027: at ~4.7 GiB/day G: is full again ~mid-March 2027.**
+  *(Superseded by the 2026-12-18 audit: ~6.4 GB/day persistent, G: full ~2027-01-31;
+  see the new items above.)* Original item:
 - **G: headroom (2026-10-24 audit; 144 GiB free, ~4.7 GiB/day persistent, full ~late
   Nov).** Core lanes have no free-space floor. Options, cheapest first: (A) move static
   non-plant reference data off G: to the Deep pair I: (e.g. `G:/03-reference-data/
