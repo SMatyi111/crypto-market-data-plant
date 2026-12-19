@@ -228,6 +228,23 @@ the corrected delta. Windows Python 3.11/3.12 CI remains the merge gate.
 Deployment: no live pull, restart, configuration change, new lease, paid dispatch
 or outcome read in this work. A merge does not deploy these fixes.
 
+## Finding + fix - wallet-flow re-emits offloaded fills (2026-12-18 audit, fix 2026-12-19)
+
+The start-up durable scan only reads hot runs. Since `archive-offload-cold`
+`min_age_days` went 4 -> 1 (2026-12-10), any wallet idle for about a day has all its
+rows in the cold tier, so its next segment restarted `userFillsByTime` at the cohort
+floor (2026-08-09T00:45:48Z) and re-emitted every fill missing from the hot dedup
+set; the copies then landed in a hot run and the cycle repeated a day later.
+Audit measurement: 449,684 of 646,444 clean rows emitted 11-28..12-18 were repeats;
+curated wallet-flow held 1,785,525 rows / 899,004 distinct trade ids. Fix (PR, this
+change): a per-wallet `durable_highwater_timestamp_ms` from finished replayable runs
+is persisted in `_collector_state.json` and the cursor resumes from
+max(hot, durable) minus the overlap (STANDARDS 4.7 correction 2026-12-19); no
+contract change. **Not done, owner-gated:** repairing the duplicate rows already in
+curated; until then readers must dedup wallet-flow on `trade_id`. Deploy: collector
+subprocess code, live at the lane's next 30-minute segment after the live checkout
+is pulled (no runner restart needed).
+
 ## Finding + fix - wallet-flow "silent stalls" were TWAP slice fills (2026-10-06)
 
 The open audit question (why one cohort wallet stopped receiving fills for days

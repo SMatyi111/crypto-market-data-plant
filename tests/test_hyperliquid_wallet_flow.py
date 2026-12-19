@@ -940,3 +940,237 @@ def test_twap_unparseable_response_is_not_silent(tmp_path):
     asyncio.run(poller.poll())
     assert poller.per_wallet[ADDRESS_A]["last_twap_status"] == "unparseable_response"
     assert poller.last_poll_complete is False
+
+
+# --- Durable high-water across cold offload (found 2026-12-18) -----------------
+# A wallet whose newest rows were all offloaded to the cold tier had no hot
+# high-water and restarted at prospective_start_at, re-emitting every older fill.
+
+FLOOR_MS = int(START.timestamp() * 1000)
+OVERLAP_MS = 300_000
+HW_MS = FLOOR_MS + 1_000_000
+LEDGER_A = (
+    [_fill(trade_id=i, timestamp_ms=FLOOR_MS + i * 10_000) for i in range(5)]
+    + [_fill(trade_id=5, timestamp_ms=HW_MS)]
+    + [_fill(trade_id=6, timestamp_ms=HW_MS + 100_000),
+       _fill(trade_id=7, timestamp_ms=HW_MS + 200_000)]
+)
+NOW = datetime.fromtimestamp((FLOOR_MS + 2_000_000) / 1000, tz=UTC)
+
+
+def _reemit_poller(tmp_path, ledger=LEDGER_A):
+    cohort_path = tmp_path / "cohort.json"
+    if not cohort_path.exists():
+        _write_cohort(cohort_path)
+    requests = []
+
+    def fetch(request):
+        requests.append(dict(request))
+        if request["user"] != ADDRESS_A:
+            return []
+        return [dict(fill) for fill in ledger
+                if request["startTime"] <= fill["time"] <= request["endTime"]]
+
+    poller = HyperliquidWalletFlowPoller(
+        cohort=load_wallet_flow_cohort(cohort_path),
+        source_root=tmp_path / "source", state_path=tmp_path / "state.json",
+        fetch=fetch, request_pause_seconds=0, clock=lambda: NOW,
+    )
+    return poller, requests
+
+
+def _wallet_payloads(fills):
+    return [dict(fill, _wallet=ADDRESS_A, _trade_key=f"{ADDRESS_A}:{fill['tid']}")
+            for fill in fills]
+
+
+def _finished_run(tmp_path, run_name, fills, *, replayable=True):
+    run_dir = _durable(tmp_path, run_name, _wallet_payloads(fills))
+    (run_dir / "metrics").mkdir()
+    (run_dir / "metrics" / "replay_summary.json").write_text(
+        json.dumps({"replayable": replayable}), encoding="utf-8")
+    return run_dir
+
+
+def _offload(run_dir):
+    # Test-only stand-in for the cold offloader: the run leaves the hot root.
+    import shutil
+
+    shutil.rmtree(run_dir)
+
+
+def _start_ms(requests, address):
+    return next(r["startTime"] for r in requests
+                if r["user"] == address and r["type"] == "userFillsByTime")
+
+
+def test_wallet_whose_rows_are_all_cold_resumes_from_persisted_highwater(tmp_path):
+    run = _finished_run(tmp_path, "20260809_000100", LEDGER_A[:6])
+    first, _ = _reemit_poller(tmp_path)
+    assert first.per_wallet[ADDRESS_A]["startup_highwater_source"] == "hot_scan"
+    asyncio.run(first.poll())
+    state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    assert state["per_wallet"][ADDRESS_A]["durable_highwater_timestamp_ms"] == HW_MS
+    _offload(run)  # every row of wallet A is now in the cold tier only
+
+    restarted, requests = _reemit_poller(tmp_path)
+    assert restarted.durable_state_status == "restored"
+    assert restarted.per_wallet[ADDRESS_A]["startup_highwater_source"] == "durable_state"
+    rows, _ = asyncio.run(restarted.poll())
+    assert _start_ms(requests, ADDRESS_A) == HW_MS - OVERLAP_MS
+    # No fill older than the persisted high-water is re-emitted; the boundary
+    # fill itself may repeat (at-least-once), never anything from the floor.
+    assert [row["tid"] for row in rows] == [5, 6, 7]
+    assert min(row["time"] for row in rows) >= HW_MS
+    # A wallet with no durable high-water (e.g. newly added) still starts at the floor.
+    assert _start_ms(requests, ADDRESS_B) == FLOOR_MS
+    assert restarted.per_wallet[ADDRESS_B]["startup_highwater_source"] == "floor"
+    # The persisted value survives into the next state file.
+    state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    assert state["durable_state_status"] == "restored"
+    assert state["per_wallet"][ADDRESS_A]["durable_highwater_timestamp_ms"] == HW_MS
+
+
+def test_persisted_highwater_wins_over_older_hot_rows(tmp_path):
+    cold = _finished_run(tmp_path, "20260809_000100", LEDGER_A[:6])
+    asyncio.run(_reemit_poller(tmp_path)[0].poll())
+    _offload(cold)
+    _finished_run(tmp_path, "20260809_003100", LEDGER_A[:2])  # older copies stay hot
+    restarted, requests = _reemit_poller(tmp_path)
+    assert restarted.per_wallet[ADDRESS_A]["startup_highwater_source"] == "durable_state"
+    asyncio.run(restarted.poll())
+    assert _start_ms(requests, ADDRESS_A) == HW_MS - OVERLAP_MS
+
+
+def test_missing_state_file_falls_back_to_hot_scan_and_logs(tmp_path, caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING,
+                         logger="crypto_collector.collectors.hyperliquid_wallet_flow"):
+        poller, requests = _reemit_poller(tmp_path)
+    assert poller.durable_state_status == "missing"
+    assert any("not restored (missing)" in message for message in caplog.messages)
+    rows, _ = asyncio.run(poller.poll())
+    assert _start_ms(requests, ADDRESS_A) == FLOOR_MS
+    assert [row["tid"] for row in rows] == list(range(8))
+
+
+def _write_state(tmp_path, wallet_state, *, prospective=None):
+    (tmp_path / "state.json").write_text(json.dumps({
+        "prospective_start_at": prospective or START.isoformat(),
+        "per_wallet": {ADDRESS_A: wallet_state},
+    }), encoding="utf-8")
+
+
+def test_corrupt_or_untrusted_state_falls_back_to_floor(tmp_path):
+    cases = {
+        "corrupt": lambda: (tmp_path / "state.json").write_text("{not json", encoding="utf-8"),
+        "prospective_start_mismatch": lambda: _write_state(
+            tmp_path, {"durable_highwater_timestamp_ms": HW_MS},
+            prospective="2026-09-01T00:00:00+00:00"),
+        # The prepared in-memory high-water is never trusted as a cursor.
+        "no_durable_fields": lambda: _write_state(tmp_path, {"highwater_timestamp_ms": HW_MS}),
+        "restored_with_invalid_values": lambda: _write_state(
+            tmp_path, {"durable_highwater_timestamp_ms": int(NOW.timestamp() * 1000) + 3_600_000}),
+    }
+    for expected, write in cases.items():
+        write()
+        poller, requests = _reemit_poller(tmp_path)
+        assert poller.durable_state_status == expected
+        assert ADDRESS_A not in poller.highwater
+        asyncio.run(poller.poll())
+        assert _start_ms(requests, ADDRESS_A) == FLOOR_MS, expected
+    for bad in ("1000", True, FLOOR_MS - 1, [HW_MS]):
+        _write_state(tmp_path, {"durable_highwater_timestamp_ms": bad})
+        poller, _ = _reemit_poller(tmp_path)
+        assert poller.durable_state_status == "restored_with_invalid_values", bad
+        assert ADDRESS_A not in poller.highwater
+
+
+def test_unfinished_or_non_replayable_runs_never_set_the_durable_highwater(tmp_path):
+    _finished_run(tmp_path, "20260809_000100", LEDGER_A[:6], replayable=False)
+    # Crashed run: rows on disk, no replay summary.
+    _durable(tmp_path, "20260809_003100", _wallet_payloads(LEDGER_A[6:]))
+    poller, _ = _reemit_poller(tmp_path)
+    # Hot rows still dedup and drive this run's cursor ...
+    assert poller.highwater[ADDRESS_A] == HW_MS + 200_000
+    # ... but nothing is persisted that a later offload could hide.
+    assert poller.durable_highwater == {}
+    asyncio.run(poller.poll())
+    state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    assert state["per_wallet"][ADDRESS_A]["durable_highwater_timestamp_ms"] is None
+
+
+def test_prepared_capped_pages_never_advance_the_durable_highwater(tmp_path):
+    # Crash mid-page: the poller advanced its in-memory cursor through capped pages
+    # and wrote the state file, but the pipeline never wrote the prepared rows.
+    ledger = [_fill(trade_id=i, timestamp_ms=FLOOR_MS + i * 100) for i in range(10)]
+    poller, _ = _paging_poller(tmp_path, ledger, cap=3)
+    asyncio.run(poller.poll())
+    asyncio.run(poller.poll())
+    assert poller.highwater[ADDRESS_A] > FLOOR_MS
+    state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    assert state["per_wallet"][ADDRESS_A]["highwater_timestamp_ms"] > FLOOR_MS
+    assert state["per_wallet"][ADDRESS_A]["durable_highwater_timestamp_ms"] is None
+    restarted, requests = _paging_poller(tmp_path, ledger, cap=3)
+    assert restarted.durable_state_status == "restored"
+    asyncio.run(restarted.poll())
+    assert requests[0]["startTime"] == FLOOR_MS
+
+
+def test_finished_run_records_only_written_rows_so_next_offload_is_safe(tmp_path):
+    poller, _ = _reemit_poller(tmp_path)
+    prepared, _ = asyncio.run(poller.poll())
+    assert [row["tid"] for row in prepared] == list(range(8))
+    # The pipeline wrote only a prefix (tids 0..5) before the segment ended.
+    run = _finished_run(tmp_path, "20260809_000100", LEDGER_A[:6])
+    assert poller.record_finished_run(run) is True
+    state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    assert state["per_wallet"][ADDRESS_A]["durable_highwater_timestamp_ms"] == HW_MS
+    assert state["durable_recorded_run"] == "20260809_000100"
+    _offload(run)  # the lane is down longer than the offload age
+    restarted, requests = _reemit_poller(tmp_path)
+    rows, _ = asyncio.run(restarted.poll())
+    assert _start_ms(requests, ADDRESS_A) == HW_MS - OVERLAP_MS
+    assert [row["tid"] for row in rows] == [5, 6, 7]  # 6, 7 were never written
+
+
+def test_non_replayable_finished_run_is_not_recorded(tmp_path):
+    poller, _ = _reemit_poller(tmp_path)
+    asyncio.run(poller.poll())
+    run = _finished_run(tmp_path, "20260809_000100", LEDGER_A[:6], replayable=False)
+    assert poller.record_finished_run(run) is False
+    state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    assert state["per_wallet"][ADDRESS_A]["durable_highwater_timestamp_ms"] is None
+
+
+def test_segment_records_durable_highwater_of_written_rows_only(tmp_path, monkeypatch):
+    cohort_path = tmp_path / "cohort.json"
+    _write_cohort(cohort_path)
+    base = int(datetime.now(tz=UTC).timestamp() * 1000) - 2000
+
+    def fake_poller(**kwargs):
+        return HyperliquidWalletFlowPoller(**kwargs, fetch=lambda request: [
+            _fill(trade_id=1, timestamp_ms=base),
+            _fill(trade_id=2, timestamp_ms=base + 1000),
+        ] if request["user"] == ADDRESS_A and request["type"] == "userFillsByTime" else [])
+
+    monkeypatch.setattr(cli, "HyperliquidWalletFlowPoller", fake_poller)
+    for fsync, expected in ((False, False), (True, True)):
+        output_root = tmp_path / f"raw-{fsync}"
+        result = asyncio.run(cli.collect_hyperliquid_wallet_flow_segment(SimpleNamespace(
+            cohort_path=cohort_path, output_root=output_root, count=1,
+            request_pause_seconds=0, poll_interval_seconds=0,
+            normalized_parquet=False, jsonl_fsync=fsync,
+        )))
+        assert result["replayable"] is True
+        run = Path(result["run_path"])
+        summary = [json.loads(x) for x in
+                   (run / "metrics/summary.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert summary[-1]["durable_highwater_recorded"] is expected
+        state = json.loads((output_root / "hyperliquid_wallet_flow" / "_collector_state.json")
+                           .read_text(encoding="utf-8"))
+        # count=1: only the first prepared fill was written, so the persisted
+        # high-water stops there, not at the prepared base + 1000.
+        assert state["per_wallet"][ADDRESS_A]["durable_highwater_timestamp_ms"] == (
+            base if expected else None)
