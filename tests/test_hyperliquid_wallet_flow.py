@@ -1204,6 +1204,7 @@ def test_overlap_fills_are_not_reemitted_after_offload(tmp_path):
     # Only the fills inside [durable - overlap, durable] are kept, by trade id.
     assert boundary == {"20": HW_MS - 250_000, "21": HW_MS - 100_000, "5": HW_MS}
     assert first.per_wallet[ADDRESS_A]["durable_boundary_fill_count"] == 3
+    assert first.per_wallet[ADDRESS_A]["durable_boundary_truncated"] is False
     _offload(run)  # the hot dedup set no longer holds the overlap fills
 
     restarted, requests = _reemit_poller(tmp_path, LEDGER_BURST)
@@ -1241,10 +1242,15 @@ def test_late_fill_inside_overlap_is_emitted_exactly_once(tmp_path):
     assert _tids(rows) == [30, 6, 7]
     assert _tids(asyncio.run(poller.poll())[0]) == []
     late_run = _finished_run(tmp_path, "20260809_003100", [late])
-    # The late fill does not move the durable high-water, but it must still be
-    # recorded in the boundary (main returned False here and lost it on offload).
-    assert poller.record_finished_run(late_run) is True
-    assert _state(tmp_path)["durable_boundary_fills"][ADDRESS_A]["30"] == HW_MS - 50_000
+    # The late fill does not move the durable high-water, so the call reports no
+    # high-water advance (False, as on main), but the fill must still be recorded
+    # in the boundary (main lost it on offload) under its own state-file name.
+    recorded_before = _state(tmp_path).get("durable_recorded_run")
+    assert poller.record_finished_run(late_run) is False
+    state = _state(tmp_path)
+    assert state["durable_boundary_fills"][ADDRESS_A]["30"] == HW_MS - 50_000
+    assert state["durable_boundary_recorded_run"] == "20260809_003100"
+    assert state.get("durable_recorded_run") == recorded_before  # no high-water record claimed
     _offload(late_run)
     again, _ = _reemit_poller(tmp_path, ledger)
     assert 30 not in _tids(asyncio.run(again.poll())[0])
@@ -1305,6 +1311,12 @@ def test_corrupt_boundary_degrades_to_reemission_never_to_skips(tmp_path):
     assert poller.durable_boundary_status == "restored_with_invalid_values"
     assert _tids(asyncio.run(poller.poll())[0]) == [21, 5, 6, 7]
 
+    # A wallet that left the cohort is ignored without calling the file corrupt.
+    write({ADDRESS_A: {"20": HW_MS - 250_000}, "0x" + "3" * 40: {"9": HW_MS}})
+    poller, _ = _reemit_poller(tmp_path, LEDGER_BURST)
+    assert poller.durable_boundary_status == "restored"
+    assert _tids(asyncio.run(poller.poll())[0]) == [21, 5, 6, 7]
+
     # No trusted durable value for the wallet: its boundary is ignored as well.
     write({ADDRESS_A: {"20": HW_MS - 250_000}}, durable=int(NOW.timestamp() * 1000) + 3_600_000)
     poller, requests = _reemit_poller(tmp_path, LEDGER_BURST)
@@ -1332,6 +1344,8 @@ def test_boundary_is_capped_newest_first_and_kept_out_of_poll_history(tmp_path, 
     asyncio.run(poller.poll())
     assert _state(tmp_path)["durable_boundary_fills"][ADDRESS_A] == {
         "21": HW_MS - 100_000, "5": HW_MS}
+    # Three fills sit in the window and the cap is two: the cut is reported.
+    assert _state(tmp_path)["per_wallet"][ADDRESS_A]["durable_boundary_truncated"] is True
     history = (tmp_path / "history.jsonl").read_text(encoding="utf-8")
     assert "durable_boundary_fills" not in history
     assert json.loads(history.splitlines()[0])["per_wallet"][ADDRESS_A][

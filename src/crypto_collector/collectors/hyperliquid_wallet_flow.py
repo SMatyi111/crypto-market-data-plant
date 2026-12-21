@@ -321,6 +321,8 @@ class HyperliquidWalletFlowPoller:
         else:
             self.durable_boundary_status = "not_restored"
         self.durable_boundary: dict[str, dict[str, int]] = {}
+        # Wallets whose overlap window held more fills than the cap (see _prune_boundary).
+        self.durable_boundary_truncated: set[str] = set()
         for wallet in cohort.wallets:
             self.durable_boundary[wallet.address] = self._prune_boundary(
                 wallet.address,
@@ -391,6 +393,9 @@ class HyperliquidWalletFlowPoller:
                 "durable_highwater_timestamp_ms": self.durable_highwater.get(wallet.address),
                 # Diagnostic count only; the ids live in DURABLE_BOUNDARY_FIELD.
                 "durable_boundary_fill_count": len(self.durable_boundary[wallet.address]),
+                # True when the overlap window held more fills than the cap, so its
+                # oldest fills are not shielded and would repeat after an offload.
+                "durable_boundary_truncated": wallet.address in self.durable_boundary_truncated,
                 "startup_highwater_source": startup_sources[wallet.address],
                 "startup_highwater_timestamp_ms": self.highwater.get(wallet.address),
             }
@@ -600,8 +605,12 @@ class HyperliquidWalletFlowPoller:
         cold before any later start-up scan could read it. The rows are read back
         from disk, never taken from prepared batches. The run's fills inside the
         overlap below the durable high-water join the persisted boundary fills,
-        including a late fill that did not move the high-water. Returns True when
-        the state file was rewritten.
+        including a late fill that did not move the high-water. Returns True only
+        when the durable high-water advanced (the value the segment summary logs as
+        `durable_highwater_recorded`, named `durable_recorded_run` in the state
+        file). A boundary-only change also rewrites the state file, but is named
+        separately (`durable_boundary_recorded_run`) and returns False, so the two
+        diagnostics cannot be confused.
         """
         snapshot = getattr(self, "_last_state_snapshot", None)
         if snapshot is None:
@@ -612,37 +621,56 @@ class HyperliquidWalletFlowPoller:
             run_names={Path(run_path).name},
             collect_durable_fills=True,
         )
-        changed = False
+        advanced = False
+        boundary_changed = False
         for address, stamp in durable.items():
             if address not in self.per_wallet:
                 continue
             if stamp > self.durable_highwater.get(address, stamp - 1):
                 self.durable_highwater[address] = stamp
                 self.per_wallet[address]["durable_highwater_timestamp_ms"] = stamp
-                changed = True
+                advanced = True
             before = self.durable_boundary.get(address, {})
             after = self._prune_boundary(address, {**before, **fills.get(address, {})})
             if after != before:
                 self.durable_boundary[address] = after
                 self.per_wallet[address]["durable_boundary_fill_count"] = len(after)
-                changed = True
-        if changed:
+                boundary_changed = True
+            self.per_wallet[address]["durable_boundary_truncated"] = (
+                address in self.durable_boundary_truncated
+            )
+        if advanced:
             snapshot["durable_recorded_run"] = Path(run_path).name
+        if boundary_changed:
+            snapshot["durable_boundary_recorded_run"] = Path(run_path).name
+        if advanced or boundary_changed:
             snapshot[DURABLE_BOUNDARY_FIELD] = self._boundary_payload()
             write_wallet_flow_state(self.state_path, snapshot)
-        return changed
+        return advanced
 
     def _prune_boundary(self, address: str, fills: dict[str, int]) -> dict[str, int]:
-        """Keep the fills inside [durable - overlap, durable], newest first, capped."""
+        """Keep the fills inside [durable - overlap, durable], newest first, capped.
+
+        A window holding more than DURABLE_BOUNDARY_MAX_FILLS fills is cut to the
+        newest ones; the dropped (oldest) fills would repeat after an offload, so
+        the cut is recorded per wallet (`durable_boundary_truncated`) instead of
+        staying silent.
+        """
         durable = self.durable_highwater.get(address)
         if durable is None:
+            self.durable_boundary_truncated.discard(address)
             return {}
         low = durable - self.overlap_ms
-        kept = sorted(
+        inside = sorted(
             ((key, stamp) for key, stamp in fills.items() if low <= stamp <= durable),
             key=lambda item: (item[1], item[0]),
             reverse=True,
-        )[:DURABLE_BOUNDARY_MAX_FILLS]
+        )
+        if len(inside) > DURABLE_BOUNDARY_MAX_FILLS:
+            self.durable_boundary_truncated.add(address)
+        else:
+            self.durable_boundary_truncated.discard(address)
+        kept = inside[:DURABLE_BOUNDARY_MAX_FILLS]
         return dict(sorted(kept, key=lambda item: (item[1], item[0])))
 
     def _boundary_payload(self) -> dict[str, dict[str, int]]:
@@ -966,7 +994,8 @@ def _restore_durable_boundary(
             continue  # a wallet with no durable value persists an empty map
         durable = restored_durable.get(address)
         if durable is None:
-            invalid = True
+            # A wallet that left the cohort, or one whose durable value was not
+            # trusted this time: its ids are ignored, which is not corruption.
             continue
         if not isinstance(entries, dict):
             invalid = True
