@@ -1002,6 +1002,28 @@ the start-up decision. A wallet without a durable value (e.g. newly added) still
 starts at the floor. Operational state only: row schema, partitions, raw types and
 the replay verdict are unchanged.
 
+Implementation correction (2026-12-21): the overlap repeat above was not rare. On
+runs started after the 12-19 fix went live, 1,808 of 9,864 clean rows (18.3 %) were such
+repeats, one wallet's dense burst alone 1,723, and they recur once per offload
+cycle while the wallet is idle. The state file now also carries, at top level,
+`durable_boundary_fills`: per wallet, the trade ids (with exchange ms) of the
+`userFillsByTime` fills of finished replayable runs inside
+[durable high-water - overlap, durable high-water], newest 20,000 kept. They come
+from the same sources as the durable high-water (the start-up scan of replayable
+hot runs, the restored file, and the segment's own run at its end, which now also
+records a late fill that did not move the high-water) and are added to the dedup
+set at start-up. A fill not in that set (a late fill inside the overlap) is still
+emitted once. Entries for a wallet without a restored durable value, a stamp later
+than it, or a malformed id are dropped; an old-format file without the field
+behaves as before (status `missing`); the result is `durable_boundary_status` in
+the state file and `durable_boundary_fill_count` per wallet. Ids of a wallet that
+is no longer in the cohort are ignored without marking the file invalid. If a
+window holds more fills than the cap, the oldest are not shielded and the wallet
+shows `durable_boundary_truncated: true`. A segment whose run changed only the
+boundary is named in `durable_boundary_recorded_run`; `durable_recorded_run` and
+`durable_highwater_recorded` keep meaning that the high-water itself advanced. The
+ids stay out of `metrics/wallet_poll_history.jsonl`. Operational state only, as above.
+
 Per-run operational diagnostics at `metrics/wallet_poll_history.jsonl` retain
 each sweep's request bounds, response/cap/error status and cohort identity.
 `diagnostic_version=1`, `delivery_status="prepared_not_acknowledged"` and

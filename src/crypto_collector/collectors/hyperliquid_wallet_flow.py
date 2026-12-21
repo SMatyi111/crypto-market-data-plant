@@ -36,6 +36,16 @@ TWAP_DEDUP_HORIZON_MARGIN_MS = 6 * 3_600_000
 # A restored durable high-water further than this ahead of the local clock is
 # treated as invalid (fallback to the hot-scan high-water).
 DURABLE_FUTURE_TOLERANCE_MS = 15 * 60_000
+# State-file field (top level, kept out of the poll history) holding, per wallet,
+# the fills of finished replayable runs inside [durable - overlap, durable]:
+# {address: {trade-key suffix: exchange ms}}. The restart window re-reads exactly
+# these fills, and once their runs are offloaded the hot dedup set no longer
+# holds them (found 2026-12-21: 1,808 of 9,864 rows on the first day after #114).
+DURABLE_BOUNDARY_FIELD = "durable_boundary_fills"
+# Per-wallet cap (newest kept). Any subset is safe: a dropped fill is re-emitted,
+# never skipped. 20k ids is under 1 MB of state; the densest live window seen
+# held about 1.7k target fills.
+DURABLE_BOUNDARY_MAX_FILLS = 20_000
 FILLS_ENDPOINT = "userFillsByTime"
 TWAP_ENDPOINT = "userTwapSliceFills"
 
@@ -148,7 +158,7 @@ def scan_durable_wallet_fills(
     before finalizing its replay summary, the next worker suppresses those rows rather
     than re-emitting them into a second run that may later be promoted as a duplicate.
     """
-    seen, highwater, _ = _scan_wallet_fills(
+    seen, highwater, _, _ = _scan_wallet_fills(
         source_root, prospective_start_at=prospective_start_at
     )
     return seen, highwater
@@ -159,7 +169,8 @@ def _scan_wallet_fills(
     *,
     prospective_start_at: datetime,
     run_names: set[str] | None = None,
-) -> tuple[set[str], dict[str, int], dict[str, int]]:
+    collect_durable_fills: bool = False,
+) -> tuple[set[str], dict[str, int], dict[str, int], dict[str, dict[str, int]]]:
     """`scan_durable_wallet_fills` plus the high-water of finished replayable runs.
 
     The third mapping only counts runs whose `metrics/replay_summary.json` says
@@ -168,13 +179,19 @@ def _scan_wallet_fills(
     promoter will curate. It is the only high-water safe to persist across offload:
     an unfinished run may lose its unsynced tail, and a non-replayable run's rows
     never reach curated, so neither may shield its window from a later refetch.
+
+    With `collect_durable_fills` the fourth mapping holds the same replayable
+    `userFillsByTime` rows as {wallet: {trade_key: exchange ms}} (the source of the
+    persisted boundary fills); otherwise it stays empty, so a scan of a large cold
+    root does not hold every trade id twice.
     """
     root = Path(source_root)
     seen: set[str] = set()
     highwater: dict[str, int] = {}
     durable_highwater: dict[str, int] = {}
+    durable_fills: dict[str, dict[str, int]] = {}
     if not root.exists():
-        return seen, highwater, durable_highwater
+        return seen, highwater, durable_highwater, durable_fills
     for run_dir in sorted(path for path in root.iterdir() if path.is_dir()):
         if run_names is not None and run_dir.name not in run_names:
             continue
@@ -216,7 +233,9 @@ def _scan_wallet_fills(
                     durable_highwater[wallet] = max(
                         timestamp_ms, durable_highwater.get(wallet, timestamp_ms)
                     )
-    return seen, highwater, durable_highwater
+                    if collect_durable_fills:
+                        durable_fills.setdefault(wallet, {})[trade_key] = timestamp_ms
+    return seen, highwater, durable_highwater, durable_fills
 
 
 def _run_is_replayable(run_dir: Path) -> bool:
@@ -261,9 +280,10 @@ class HyperliquidWalletFlowPoller:
         )
         self.poll_history_error_count = 0
         self.last_poll_history_error: str | None = None
-        self.seen, self.highwater, scanned_durable = _scan_wallet_fills(
+        self.seen, self.highwater, scanned_durable, scanned_fills = _scan_wallet_fills(
             self.source_root,
             prospective_start_at=cohort.prospective_start_at,
+            collect_durable_fills=True,
         )
         # The hot scan cannot see runs offloaded to the cold tier: a wallet whose
         # newest rows are all cold used to restart at prospective_start_at and
@@ -287,6 +307,31 @@ class HyperliquidWalletFlowPoller:
             self.durable_highwater[address] = max(
                 stamp, self.durable_highwater.get(address, stamp)
             )
+        # The restart window [durable - overlap, now] re-reads the fills just below
+        # the durable high-water. Those that live only in offloaded runs are no
+        # longer in the hot dedup set, so the previous run persisted their ids
+        # (boundary fills). Every id comes from a finished replayable run read back
+        # from disk, so suppressing it can never drop a fill that was not written;
+        # a missing or doubtful boundary only lets the window repeat (at-least-once).
+        restored_fills: dict[str, dict[str, int]] = {}
+        if restored_durable:
+            restored_fills, self.durable_boundary_status = _restore_durable_boundary(
+                self.state_path, restored_durable
+            )
+        else:
+            self.durable_boundary_status = "not_restored"
+        self.durable_boundary: dict[str, dict[str, int]] = {}
+        # Wallets whose overlap window held more fills than the cap (see _prune_boundary).
+        self.durable_boundary_truncated: set[str] = set()
+        for wallet in cohort.wallets:
+            self.durable_boundary[wallet.address] = self._prune_boundary(
+                wallet.address,
+                {
+                    **restored_fills.get(wallet.address, {}),
+                    **scanned_fills.get(wallet.address, {}),
+                },
+            )
+            self.seen.update(self.durable_boundary[wallet.address])
         startup_sources: dict[str, str] = {}
         for wallet in cohort.wallets:
             hot = self.highwater.get(wallet.address)
@@ -346,6 +391,11 @@ class HyperliquidWalletFlowPoller:
                 # Persisted and restored by the next run (the only state-file
                 # field used as a cursor; see _restore_durable_highwater).
                 "durable_highwater_timestamp_ms": self.durable_highwater.get(wallet.address),
+                # Diagnostic count only; the ids live in DURABLE_BOUNDARY_FIELD.
+                "durable_boundary_fill_count": len(self.durable_boundary[wallet.address]),
+                # True when the overlap window held more fills than the cap, so its
+                # oldest fills are not shielded and would repeat after an offload.
+                "durable_boundary_truncated": wallet.address in self.durable_boundary_truncated,
                 "startup_highwater_source": startup_sources[wallet.address],
                 "startup_highwater_timestamp_ms": self.highwater.get(wallet.address),
             }
@@ -519,6 +569,7 @@ class HyperliquidWalletFlowPoller:
             "twap_dedup_horizon_ms": self.twap_dedup_horizon_ms,
             "twap_incomplete_wallets": sorted(self.twap_incomplete_wallets),
             "durable_state_status": self.durable_state_status,
+            "durable_boundary_status": self.durable_boundary_status,
             "per_wallet": self.per_wallet,
         }
         if self.poll_history_sink is not None:
@@ -537,6 +588,9 @@ class HyperliquidWalletFlowPoller:
                 self.last_poll_history_error = f"{type(exc).__name__}: {exc}"
         snapshot["poll_history_error_count"] = self.poll_history_error_count
         snapshot["last_poll_history_error"] = self.last_poll_history_error
+        # State file only: up to DURABLE_BOUNDARY_MAX_FILLS ids per wallet would
+        # bloat the per-poll history lines.
+        snapshot[DURABLE_BOUNDARY_FIELD] = self._boundary_payload()
         write_wallet_flow_state(self.state_path, snapshot)
         self._last_state_snapshot = snapshot
         return emitted, False
@@ -549,29 +603,86 @@ class HyperliquidWalletFlowPoller:
         `replayable: true` changes nothing. Without it the persisted value lags one
         run: if the lane is down longer than the offload age, the last run would go
         cold before any later start-up scan could read it. The rows are read back
-        from disk, never taken from prepared batches. Returns True when the state
-        file was rewritten.
+        from disk, never taken from prepared batches. The run's fills inside the
+        overlap below the durable high-water join the persisted boundary fills,
+        including a late fill that did not move the high-water. Returns True only
+        when the durable high-water advanced (the value the segment summary logs as
+        `durable_highwater_recorded`, named `durable_recorded_run` in the state
+        file). A boundary-only change also rewrites the state file, but is named
+        separately (`durable_boundary_recorded_run`) and returns False, so the two
+        diagnostics cannot be confused.
         """
         snapshot = getattr(self, "_last_state_snapshot", None)
         if snapshot is None:
             return False
-        _, _, durable = _scan_wallet_fills(
+        _, _, durable, fills = _scan_wallet_fills(
             Path(run_path).parent,
             prospective_start_at=self.cohort.prospective_start_at,
             run_names={Path(run_path).name},
+            collect_durable_fills=True,
         )
-        changed = False
+        advanced = False
+        boundary_changed = False
         for address, stamp in durable.items():
             if address not in self.per_wallet:
                 continue
             if stamp > self.durable_highwater.get(address, stamp - 1):
                 self.durable_highwater[address] = stamp
                 self.per_wallet[address]["durable_highwater_timestamp_ms"] = stamp
-                changed = True
-        if changed:
+                advanced = True
+            before = self.durable_boundary.get(address, {})
+            after = self._prune_boundary(address, {**before, **fills.get(address, {})})
+            if after != before:
+                self.durable_boundary[address] = after
+                self.per_wallet[address]["durable_boundary_fill_count"] = len(after)
+                boundary_changed = True
+            self.per_wallet[address]["durable_boundary_truncated"] = (
+                address in self.durable_boundary_truncated
+            )
+        if advanced:
             snapshot["durable_recorded_run"] = Path(run_path).name
+        if boundary_changed:
+            snapshot["durable_boundary_recorded_run"] = Path(run_path).name
+        if advanced or boundary_changed:
+            snapshot[DURABLE_BOUNDARY_FIELD] = self._boundary_payload()
             write_wallet_flow_state(self.state_path, snapshot)
-        return changed
+        return advanced
+
+    def _prune_boundary(self, address: str, fills: dict[str, int]) -> dict[str, int]:
+        """Keep the fills inside [durable - overlap, durable], newest first, capped.
+
+        A window holding more than DURABLE_BOUNDARY_MAX_FILLS fills is cut to the
+        newest ones; the dropped (oldest) fills would repeat after an offload, so
+        the cut is recorded per wallet (`durable_boundary_truncated`) instead of
+        staying silent.
+        """
+        durable = self.durable_highwater.get(address)
+        if durable is None:
+            self.durable_boundary_truncated.discard(address)
+            return {}
+        low = durable - self.overlap_ms
+        inside = sorted(
+            ((key, stamp) for key, stamp in fills.items() if low <= stamp <= durable),
+            key=lambda item: (item[1], item[0]),
+            reverse=True,
+        )
+        if len(inside) > DURABLE_BOUNDARY_MAX_FILLS:
+            self.durable_boundary_truncated.add(address)
+        else:
+            self.durable_boundary_truncated.discard(address)
+        kept = inside[:DURABLE_BOUNDARY_MAX_FILLS]
+        return dict(sorted(kept, key=lambda item: (item[1], item[0])))
+
+    def _boundary_payload(self) -> dict[str, dict[str, int]]:
+        payload: dict[str, dict[str, int]] = {}
+        for address, fills in self.durable_boundary.items():
+            prefix = f"{address}:"
+            payload[address] = {
+                key[len(prefix):]: stamp
+                for key, stamp in fills.items()
+                if key.startswith(prefix) and len(key) > len(prefix)
+            }
+        return payload
 
     @property
     def twap_deferred_count(self) -> int:
@@ -851,6 +962,57 @@ def _restore_durable_highwater(
         restored[address] = stamp
     if not present:
         return {}, "no_durable_fields"
+    return restored, "restored_with_invalid_values" if invalid else "restored"
+
+
+def _restore_durable_boundary(
+    state_path: Path,
+    restored_durable: dict[str, int],
+) -> tuple[dict[str, dict[str, int]], str]:
+    """Boundary fill ids persisted by the previous run, plus a status.
+
+    Only wallets whose durable high-water was restored are read, and only entries
+    with a non-empty id and an integer stamp no later than that wallet's durable
+    value (the poller then keeps only the overlap window). Anything else is
+    dropped: a dropped id is re-emitted (the #114 at-least-once behaviour), never
+    skipped. An old-format state file without the field reports `missing`.
+    """
+    try:
+        payload = json.loads(Path(state_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, "corrupt"
+    if not isinstance(payload, dict) or DURABLE_BOUNDARY_FIELD not in payload:
+        return {}, "missing"
+    raw = payload[DURABLE_BOUNDARY_FIELD]
+    if not isinstance(raw, dict):
+        return {}, "corrupt"
+    restored: dict[str, dict[str, int]] = {}
+    invalid = False
+    for address, entries in raw.items():
+        address = str(address).lower()
+        if entries == {}:
+            continue  # a wallet with no durable value persists an empty map
+        durable = restored_durable.get(address)
+        if durable is None:
+            # A wallet that left the cohort, or one whose durable value was not
+            # trusted this time: its ids are ignored, which is not corruption.
+            continue
+        if not isinstance(entries, dict):
+            invalid = True
+            continue
+        wallet_fills: dict[str, int] = {}
+        for suffix, stamp in entries.items():
+            if (
+                not isinstance(suffix, str)
+                or not suffix
+                or not isinstance(stamp, int)
+                or isinstance(stamp, bool)
+                or stamp > durable
+            ):
+                invalid = True
+                continue
+            wallet_fills[f"{address}:{suffix}"] = stamp
+        restored[address] = wallet_fills
     return restored, "restored_with_invalid_values" if invalid else "restored"
 
 
