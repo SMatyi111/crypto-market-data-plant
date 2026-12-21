@@ -8,7 +8,7 @@ changes scope or state. Companion docs:
 - [`STANDARDS.md`](STANDARDS.md) — the data contract (schemas, replayability, retention)
 - [`docs/HISTORY.md`](docs/HISTORY.md) — resolved-work narrative (what was fixed, and why)
 
-Last updated: **2026-12-19**.
+Last updated: **2026-12-21**.
 
 > **Operating mode — safe shaping (owner directive, 2026-07-04).** No extended
 > building on Claude's initiative: no new venues, lanes, or instruments, no big
@@ -18,6 +18,28 @@ Last updated: **2026-12-19**.
 > explicit owner ask to start.
 
 ---
+
+## Fix - wallet-flow overlap fills repeat once per offload cycle (PR, 2026-12-21; not deployed)
+
+PR #114 (live since the 2026-12-19 15:56Z segment) stopped the restart from the
+cohort floor, but resumed at durable high-water - 300 s overlap with a dedup set
+that no longer held the overlap fills once their run was offloaded. Measured over
+every run started 2026-12-19 15:56Z or later (trade ids checked against every
+earlier run on G:, I: and D:): 1,808 of 9,864 clean rows (18.3 %; 2026-12-20 alone
+1,808 of 8,295, 21.8 %) were repeats, all of them the
+first poll of a `durable_state` start (7 idle wallets: 1,723 + 27 + 24 + 17 + 12 +
+4 + 1); no new fill was received more than 2 h late. The 1,723 are one wallet's
+dense burst (> 2,000 fills within the 300 s window, a capped page). The "durable
+high-water lags the high-water" reading is not a lag: the in-memory high-water also
+advances over capped pages of non-target coins. The curated promoter copies runs
+whole (`promotion.py` 163-173, no row dedup), so each repeat lands in curated
+again. Fix (branch `claude/wallet-flow-boundary-dedup`): persist the boundary fill
+ids (`durable_boundary_fills`, STANDARDS 4.7 correction 2026-12-21). Check the day
+after deploy: repeats in hot runs started after the deploy segment drop from about
+1,800/day to 0 (only fills missing from the boundary, e.g. a wallet that never had
+a recorded boundary). Collector subprocess code: live at the lane's next segment
+after the live checkout is pulled; no runner restart. **Not done, owner-gated:**
+the curated dedup repair (see Decision queue).
 
 ## Fix - offload skips runs that are still open (PR, 2026-12-19; not deployed)
 
@@ -1688,6 +1710,9 @@ Decisions waiting on the owner; agents must not act on these without an explicit
   `trades_replayable/source=hyperliquid/instrument=BTC|ETH|SOL`. Repair = dedupe on
   `trade_id` keeping the earliest `received_at`, after the re-emission fix (branch
   `claude/wallet-flow-reemit`) is merged and deployed. Rewrites curated data, hence owner.
+  2026-12-21: after #114 about 1,800 repeat rows/day still arrived (overlap fills);
+  run the repair only after the boundary fix (`claude/wallet-flow-boundary-dedup`)
+  is deployed too, or it has to run twice.
 - **What leaves G: before about 2027-01-05** (8 % red line; full about 2027-01-31).
   Candidates, cheapest first: ~474 GB of static non-plant folders (readers not checked;
   archive moves); prune research manifest snapshots (~23 GB, +0.3 GB/day); offload

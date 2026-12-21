@@ -7,6 +7,40 @@ git log + the merged PR descriptions; this file keeps the *why*.
 
 ---
 
+## 2026-12-21 - wallet-flow: the overlap fills, not a lagging high-water, still repeated after #114
+
+**What was seen.** A day after PR #114 went live, 1,808 hot wallet-flow rows had
+been received more than 2 h after their exchange time, 1,723 of them one wallet in
+one run, and two wallets showed a durable high-water days behind their in-memory
+high-water. Two readings were open: the overlap window repeats once per offload
+cycle (H1), or the durable high-water lags and the wallet re-reads everything in
+between (H2).
+
+**What the data says.** Every row of every run started at or after the #114
+segment was checked against the trade ids of all earlier runs (hot G:, cold I:
+and D:): 1,808 of 9,864 rows were repeats, and the late-by-2-h rows are exactly
+those 1,808 (no new fill arrived late). Each repeat is the first poll of a
+`durable_state` start of an idle wallet, inside [durable - 300 s, durable]: 80 rows
+in one run for four wallets, 4 and 1 in two more, and 1,723 for one wallet whose
+300 s window holds a burst of more than 2,000 fills (a capped page; the
+"326 rows" in its diagnostics are the second page). H1 holds. H2 does not: the
+gap between the two values is the capped-page boundary, which moves the in-memory
+high-water over pages of non-target coins; the durable value equals the newest
+written BTC/ETH/SOL fill, so nothing is re-read below it. The promoter copies
+runs whole (no row dedup), so each repeat is stored in curated again.
+
+**Fix.** The state file carries the ids of the finished replayable fills inside the
+overlap below the durable high-water (`durable_boundary_fills`), restored into the
+dedup set at start-up. A read-only dry run of the fixed poller on the live hot runs
+(state file copied to a scratch folder, fetch stubbed) builds boundaries of exactly
+1,723 / 27 / 24 / 17 / 12 / 4 / 1 ids for the seven wallets that repeated, in an
+86 KB state file. Rejected: re-deriving the durable value from more sources (there
+is no lag to remove), widening the hot scan to the cold tier (a cold scan of every
+run per 30-minute segment), and shrinking the overlap (it is the only cover for
+late fills).
+
+---
+
 ## 2026-12-18 - the "retention wipe" was a reader that knew one cold root; the real gaps are outages
 
 **What was claimed.** On 2026-12-08 a downstream reader reported raw for 2026-09-14..12-06

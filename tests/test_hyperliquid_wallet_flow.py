@@ -1018,10 +1018,10 @@ def test_wallet_whose_rows_are_all_cold_resumes_from_persisted_highwater(tmp_pat
     assert restarted.per_wallet[ADDRESS_A]["startup_highwater_source"] == "durable_state"
     rows, _ = asyncio.run(restarted.poll())
     assert _start_ms(requests, ADDRESS_A) == HW_MS - OVERLAP_MS
-    # No fill older than the persisted high-water is re-emitted; the boundary
-    # fill itself may repeat (at-least-once), never anything from the floor.
-    assert [row["tid"] for row in rows] == [5, 6, 7]
-    assert min(row["time"] for row in rows) >= HW_MS
+    # No fill older than the persisted high-water is re-emitted, and the
+    # boundary fill itself is suppressed by the persisted boundary fills.
+    assert [row["tid"] for row in rows] == [6, 7]  # 5 is a persisted boundary fill
+    assert min(row["time"] for row in rows) > HW_MS
     # A wallet with no durable high-water (e.g. newly added) still starts at the floor.
     assert _start_ms(requests, ADDRESS_B) == FLOOR_MS
     assert restarted.per_wallet[ADDRESS_B]["startup_highwater_source"] == "floor"
@@ -1132,7 +1132,7 @@ def test_finished_run_records_only_written_rows_so_next_offload_is_safe(tmp_path
     restarted, requests = _reemit_poller(tmp_path)
     rows, _ = asyncio.run(restarted.poll())
     assert _start_ms(requests, ADDRESS_A) == HW_MS - OVERLAP_MS
-    assert [row["tid"] for row in rows] == [5, 6, 7]  # 6, 7 were never written
+    assert [row["tid"] for row in rows] == [6, 7]  # 6, 7 were never written; 5 is a boundary fill
 
 
 def test_non_replayable_finished_run_is_not_recorded(tmp_path):
@@ -1174,3 +1174,165 @@ def test_segment_records_durable_highwater_of_written_rows_only(tmp_path, monkey
         # high-water stops there, not at the prepared base + 1000.
         assert state["per_wallet"][ADDRESS_A]["durable_highwater_timestamp_ms"] == (
             base if expected else None)
+
+
+# --- Boundary fills inside the overlap survive offload (found 2026-12-21) --------
+# After #114 the cursor resumed at durable - overlap, but the fills inside that
+# overlap window that only lived in cold runs were emitted again once per offload
+# cycle (1,808 of 9,864 rows in the first day after #114; 1,723 of them one dense
+# burst). The durable boundary fills persisted with the high-water close that gap.
+
+BURST = [_fill(trade_id=20, timestamp_ms=HW_MS - 250_000),
+         _fill(trade_id=21, timestamp_ms=HW_MS - 100_000)]
+LEDGER_BURST = LEDGER_A[:5] + BURST + LEDGER_A[5:]  # tids 0-4, 20, 21, 5, 6, 7
+WRITTEN_BURST = LEDGER_BURST[:8]  # everything up to and including HW_MS
+
+
+def _tids(rows):
+    return [row["tid"] for row in rows]
+
+
+def _state(tmp_path):
+    return json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+
+
+def test_overlap_fills_are_not_reemitted_after_offload(tmp_path):
+    run = _finished_run(tmp_path, "20260809_000100", WRITTEN_BURST)
+    first, _ = _reemit_poller(tmp_path, LEDGER_BURST)
+    asyncio.run(first.poll())
+    boundary = _state(tmp_path)["durable_boundary_fills"][ADDRESS_A]
+    # Only the fills inside [durable - overlap, durable] are kept, by trade id.
+    assert boundary == {"20": HW_MS - 250_000, "21": HW_MS - 100_000, "5": HW_MS}
+    assert first.per_wallet[ADDRESS_A]["durable_boundary_fill_count"] == 3
+    _offload(run)  # the hot dedup set no longer holds the overlap fills
+
+    restarted, requests = _reemit_poller(tmp_path, LEDGER_BURST)
+    assert restarted.durable_boundary_status == "restored"
+    rows, _ = asyncio.run(restarted.poll())
+    assert _start_ms(requests, ADDRESS_A) == HW_MS - OVERLAP_MS  # late fills still covered
+    assert _tids(rows) == [6, 7]  # main re-emitted 20, 21 and 5 here
+
+
+def test_boundary_cycle_repeats_without_reemission(tmp_path):
+    first_run = _finished_run(tmp_path, "20260809_000100", WRITTEN_BURST)
+    asyncio.run(_reemit_poller(tmp_path, LEDGER_BURST)[0].poll())
+    _offload(first_run)
+    second, _ = _reemit_poller(tmp_path, LEDGER_BURST)
+    assert _tids(asyncio.run(second.poll())[0]) == [6, 7]
+    second_run = _finished_run(tmp_path, "20260809_003100", LEDGER_BURST[8:])
+    assert second.record_finished_run(second_run) is True
+    _offload(second_run)
+    third, _ = _reemit_poller(tmp_path, LEDGER_BURST)
+    assert third.per_wallet[ADDRESS_A]["startup_highwater_source"] == "durable_state"
+    assert _tids(asyncio.run(third.poll())[0]) == []
+    # The window moved with the durable high-water to [HW - 100 s, HW + 200 s]:
+    # 20 fell out, 21 sits on the inclusive lower edge.
+    assert set(_state(tmp_path)["durable_boundary_fills"][ADDRESS_A]) == {"21", "5", "6", "7"}
+
+
+def test_late_fill_inside_overlap_is_emitted_exactly_once(tmp_path):
+    run = _finished_run(tmp_path, "20260809_000100", WRITTEN_BURST)
+    asyncio.run(_reemit_poller(tmp_path, LEDGER_BURST)[0].poll())
+    _offload(run)
+    late = _fill(trade_id=30, timestamp_ms=HW_MS - 50_000)  # appears only now
+    ledger = sorted(LEDGER_BURST + [late], key=lambda fill: fill["time"])
+    poller, _ = _reemit_poller(tmp_path, ledger)
+    rows, _ = asyncio.run(poller.poll())
+    assert _tids(rows) == [30, 6, 7]
+    assert _tids(asyncio.run(poller.poll())[0]) == []
+    late_run = _finished_run(tmp_path, "20260809_003100", [late])
+    # The late fill does not move the durable high-water, but it must still be
+    # recorded in the boundary (main returned False here and lost it on offload).
+    assert poller.record_finished_run(late_run) is True
+    assert _state(tmp_path)["durable_boundary_fills"][ADDRESS_A]["30"] == HW_MS - 50_000
+    _offload(late_run)
+    again, _ = _reemit_poller(tmp_path, ledger)
+    assert 30 not in _tids(asyncio.run(again.poll())[0])
+
+
+def test_capped_non_target_page_does_not_lag_or_reemit_durable_boundary(tmp_path):
+    # Live case: the in-memory high-water is a capped-page boundary over non-target
+    # coins, far ahead of the newest target fill. The durable value stays at the
+    # newest written target fill (no lag: nothing newer was written) and its
+    # overlap fills are not re-emitted after offload.
+    newest = FLOOR_MS + 200_000  # the paging poller's clock is FLOOR + 600 s
+    target = [_fill(trade_id=1, timestamp_ms=newest - 10_000), _fill(trade_id=2, timestamp_ms=newest)]
+    other = [_fill(trade_id=100 + i, timestamp_ms=newest + 1_000 * (i + 1), coin="DOGE")
+             for i in range(6)]
+    ledger = target + other
+    run = _finished_run(tmp_path, "20260809_000100", target)
+    poller, _ = _paging_poller(tmp_path, ledger, cap=3)
+    for _ in range(4):
+        asyncio.run(poller.poll())
+    assert poller.highwater[ADDRESS_A] > newest
+    assert _state(tmp_path)["per_wallet"][ADDRESS_A]["durable_highwater_timestamp_ms"] == newest
+    _offload(run)
+    restarted, _ = _paging_poller(tmp_path, ledger, cap=3)
+    emitted = []
+    for _ in range(4):
+        emitted += asyncio.run(restarted.poll())[0]
+    assert emitted == []
+
+
+def test_old_format_state_without_boundary_keeps_pr114_behaviour(tmp_path):
+    _write_state(tmp_path, {"durable_highwater_timestamp_ms": HW_MS})
+    poller, requests = _reemit_poller(tmp_path, LEDGER_BURST)
+    assert poller.durable_state_status == "restored"
+    assert poller.durable_boundary_status == "missing"
+    rows, _ = asyncio.run(poller.poll())
+    assert _start_ms(requests, ADDRESS_A) == HW_MS - OVERLAP_MS
+    assert _tids(rows) == [20, 21, 5, 6, 7]  # at-least-once, never older
+
+
+def test_corrupt_boundary_degrades_to_reemission_never_to_skips(tmp_path):
+    def write(boundary, durable=HW_MS):
+        (tmp_path / "state.json").write_text(json.dumps({
+            "prospective_start_at": START.isoformat(),
+            "per_wallet": {ADDRESS_A: {"durable_highwater_timestamp_ms": durable}},
+            "durable_boundary_fills": boundary,
+        }), encoding="utf-8")
+
+    write(["20"])
+    poller, _ = _reemit_poller(tmp_path, LEDGER_BURST)
+    assert poller.durable_boundary_status == "corrupt"
+    assert _tids(asyncio.run(poller.poll())[0]) == [20, 21, 5, 6, 7]
+
+    # Bad entries are dropped one by one: a stamp above the durable value, a bool,
+    # a string stamp, an empty id, a non-dict wallet entry, an unknown wallet.
+    write({ADDRESS_A: {"20": HW_MS - 250_000, "21": HW_MS + 1, "5": True, "6": "1", "": HW_MS},
+           ADDRESS_B: [1], "0x" + "3" * 40: {"9": HW_MS}})
+    poller, _ = _reemit_poller(tmp_path, LEDGER_BURST)
+    assert poller.durable_boundary_status == "restored_with_invalid_values"
+    assert _tids(asyncio.run(poller.poll())[0]) == [21, 5, 6, 7]
+
+    # No trusted durable value for the wallet: its boundary is ignored as well.
+    write({ADDRESS_A: {"20": HW_MS - 250_000}}, durable=int(NOW.timestamp() * 1000) + 3_600_000)
+    poller, requests = _reemit_poller(tmp_path, LEDGER_BURST)
+    assert f"{ADDRESS_A}:20" not in poller.seen
+    asyncio.run(poller.poll())
+    assert _start_ms(requests, ADDRESS_A) == FLOOR_MS
+
+    (tmp_path / "state.json").write_text("{not json", encoding="utf-8")
+    poller, _ = _reemit_poller(tmp_path, LEDGER_BURST)
+    assert poller.durable_boundary_status == "not_restored"
+
+
+def test_boundary_is_capped_newest_first_and_kept_out_of_poll_history(tmp_path, monkeypatch):
+    import crypto_collector.collectors.hyperliquid_wallet_flow as module
+
+    monkeypatch.setattr(module, "DURABLE_BOUNDARY_MAX_FILLS", 2)
+    _finished_run(tmp_path, "20260809_000100", WRITTEN_BURST)
+    _write_cohort(tmp_path / "cohort.json")
+    poller = HyperliquidWalletFlowPoller(
+        cohort=load_wallet_flow_cohort(tmp_path / "cohort.json"),
+        source_root=tmp_path / "source", state_path=tmp_path / "state.json",
+        fetch=lambda request: [], request_pause_seconds=0, clock=lambda: NOW,
+        poll_history_path=tmp_path / "history.jsonl",
+    )
+    asyncio.run(poller.poll())
+    assert _state(tmp_path)["durable_boundary_fills"][ADDRESS_A] == {
+        "21": HW_MS - 100_000, "5": HW_MS}
+    history = (tmp_path / "history.jsonl").read_text(encoding="utf-8")
+    assert "durable_boundary_fills" not in history
+    assert json.loads(history.splitlines()[0])["per_wallet"][ADDRESS_A][
+        "durable_boundary_fill_count"] == 2
