@@ -13,9 +13,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .collectors.generic_ws import (
+    WS_CLOSE_TIMEOUT_SECONDS,
+    WS_PING_TIMEOUT_SECONDS,
     GenericWebsocketCollector,
     _backoff_delay,
     _is_retryable_connect_error,
+    disconnect_reason,
 )
 from .collectors.kalshi import (
     DEFAULT_KALSHI_CATEGORY,
@@ -1722,6 +1725,21 @@ def _binance_rest_snapshot_clean_row(
     return event.to_dict()
 
 
+def _close_sinks(*sinks: JsonlSink) -> None:
+    """Fsync and close every sink; one failing close must not skip the others. The first
+    failure is re-raised, unless an exception is already propagating (never mask it)."""
+    propagating = sys.exc_info()[0] is not None
+    first_error: Exception | None = None
+    for sink in sinks:
+        try:
+            sink.close()
+        except Exception as exc:  # noqa: BLE001
+            first_error = first_error or exc
+            logger.exception("depth segment: sink close failed path=%s", sink.path)
+    if first_error is not None and not propagating:
+        raise first_error
+
+
 async def collect_binance_depth_segment(args: argparse.Namespace) -> dict[str, object]:
     try:
         import websockets
@@ -1739,9 +1757,18 @@ async def collect_binance_depth_segment(args: argparse.Namespace) -> dict[str, o
     )
     source_name = _build_source_name("binance_depth", getattr(args, "source_suffix", ""))
     run_paths = prepare_run_paths(output_root=config.output_root, source=source_name)
-    raw_sink = JsonlSink(run_paths.raw, "messages.jsonl")
-    clean_sink = JsonlSink(run_paths.clean, "events.jsonl")
-    quarantine_sink = JsonlSink(run_paths.quarantine, "events.jsonl")
+    # Same batched-fsync posture as every other lane (STANDARDS 2.1). These sinks used to
+    # ignore the knobs and fsync raw and clean once per message, so on a slow disk the
+    # lane fell behind the 10 msg/s feed, lost its socket and ended on an alignment break.
+    fsync_events, fsync_ms = _fsync_intervals(args)
+    fsync_kwargs = {
+        "fsync": bool(getattr(args, "jsonl_fsync", True)),
+        "fsync_interval_events": fsync_events,
+        "fsync_interval_ms": fsync_ms,
+    }
+    raw_sink = JsonlSink(run_paths.raw, "messages.jsonl", **fsync_kwargs)
+    clean_sink = JsonlSink(run_paths.clean, "events.jsonl", **fsync_kwargs)
+    quarantine_sink = JsonlSink(run_paths.quarantine, "events.jsonl", **fsync_kwargs)
     metrics_sink = JsonlSink(run_paths.metrics, "summary.jsonl")
     # None when the lane opts out of normalized parquet — the toggle used to be
     # threaded here and then ignored (the depth segments never read it).
@@ -1783,6 +1810,7 @@ async def collect_binance_depth_segment(args: argparse.Namespace) -> dict[str, o
     quarantined_count = 0
     reconnect_count = 0
     alignment_break_count = 0
+    last_disconnect_reason: str | None = None
     alignment_broken = False
     deadline_reached = False
     reconnect_attempts = 0  # consecutive retryable failures since last successful frame
@@ -1851,12 +1879,16 @@ async def collect_binance_depth_segment(args: argparse.Namespace) -> dict[str, o
                 pass
             connection = None
             websocket = None
+            # The batched sinks hold open handles: fsync and close them before the replay
+            # verdict reads the files (the finally block below runs only after it).
+            _close_sinks(raw_sink, clean_sink, quarantine_sink)
             return _finalize_depth_segment(
                 run_paths=run_paths,
                 snapshot=snapshot,
                 connect_attempts=connect_attempts,
                 reconnect_count=reconnect_count,
                 alignment_break_count=alignment_break_count,
+                last_disconnect_reason=last_disconnect_reason,
                 message_count=message_count,
                 clean_count=clean_count,
                 quarantined_count=quarantined_count,
@@ -1889,6 +1921,7 @@ async def collect_binance_depth_segment(args: argparse.Namespace) -> dict[str, o
                 await connection.__aexit__(None, None, None)
                 connection = None
                 websocket = None
+                last_disconnect_reason = "remote_close"
                 logger.warning(
                     "binance depth websocket closed cleanly; reconnecting-in-place source=binance_depth run=%s",
                     run_paths.base.name,
@@ -1901,6 +1934,7 @@ async def collect_binance_depth_segment(args: argparse.Namespace) -> dict[str, o
                     pass
                 connection = None
                 websocket = None
+                last_disconnect_reason = disconnect_reason(exc)
                 if not _is_retryable_connect_error(exc):
                     raise
                 reconnect_attempts += 1
@@ -1936,23 +1970,20 @@ async def collect_binance_depth_segment(args: argparse.Namespace) -> dict[str, o
             except Exception as exc:  # noqa: BLE001
                 if not _is_retryable_connect_error(exc):
                     raise
-                reconnect_attempts += 1
-                if reconnect_attempts >= max_attempts:
-                    raise
-                delay = _backoff_delay(
-                    attempt=reconnect_attempts,
-                    base=retry_backoff_seconds,
-                    cap=max_backoff_seconds,
-                )
+                # No second try. Updates come every 100 ms and are never replayed, so this
+                # run's chain is already broken; retrying only delays the fresh snapshot.
+                # End it like any alignment break: rows, verdict and metrics are written,
+                # and the next segment opens with its own connect retries. (This path used
+                # to go back to `async for message in None` and die on a TypeError.)
+                alignment_break_count += 1
+                alignment_broken = True
+                last_disconnect_reason = f"{last_disconnect_reason}; reopen: {disconnect_reason(exc)}"
                 logger.warning(
-                    "binance depth resubscribe retry run=%s attempt=%d delay=%.2fs error=%s",
+                    "binance depth reopen failed run=%s error=%s; ending segment for fresh snapshot",
                     run_paths.base.name,
-                    reconnect_attempts,
-                    delay,
                     exc,
                 )
-                await asyncio.sleep(delay)
-                continue
+                break
 
             reconnect_count += 1
             reconnect_attempts = 0
@@ -1979,11 +2010,15 @@ async def collect_binance_depth_segment(args: argparse.Namespace) -> dict[str, o
             if _process_batch(aligned):
                 break
     finally:
-        if connection is not None:
-            try:
-                await connection.__aexit__(None, None, None)
-            except Exception:  # noqa: BLE001
-                pass
+        # Sinks first: the rows are already ours, the socket is only cleanup.
+        try:
+            _close_sinks(raw_sink, clean_sink, quarantine_sink)
+        finally:
+            if connection is not None:
+                try:
+                    await connection.__aexit__(None, None, None)
+                except Exception:  # noqa: BLE001
+                    pass
 
     return _finalize_depth_segment(
         run_paths=run_paths,
@@ -1991,6 +2026,7 @@ async def collect_binance_depth_segment(args: argparse.Namespace) -> dict[str, o
         connect_attempts=connect_attempts,
         reconnect_count=reconnect_count,
         alignment_break_count=alignment_break_count,
+        last_disconnect_reason=last_disconnect_reason,
         message_count=message_count,
         clean_count=clean_count,
         quarantined_count=quarantined_count,
@@ -2015,6 +2051,7 @@ def _finalize_depth_segment(
     parquet_sink: ParquetDatasetSink | None,
     metrics_sink: JsonlSink,
     deadline_reached: bool = False,
+    last_disconnect_reason: str | None = None,
 ) -> dict[str, object]:
     if parquet_sink is not None:
         parquet_sink.flush()
@@ -2033,6 +2070,7 @@ def _finalize_depth_segment(
             "connect_attempts": connect_attempts,
             "reconnect_count": reconnect_count,
             "alignment_break_count": alignment_break_count,
+            "last_disconnect_reason": last_disconnect_reason,
             "deadline_reached": deadline_reached,
             "replayable": replayable,
             "replay_findings": findings,
@@ -2462,6 +2500,7 @@ async def _collect_trades_segment(
         "replay_summary_path": replay_summary_path,
         "deadline_reached": bool(pipeline_summary.deadline_reached),
         "idle_timeout_count": collector.idle_timeout_count,
+        "reconnect_count": collector.reconnect_count,
         "segment_reason": getattr(pipeline_summary, "reason", None),
     }
 
@@ -2722,6 +2761,7 @@ async def _collect_depth_stream_segment(
         "replay_summary_path": replay_summary_path,
         "deadline_reached": bool(pipeline_summary.deadline_reached),
         "idle_timeout_count": collector.idle_timeout_count,
+        "reconnect_count": collector.reconnect_count,
         "segment_reason": getattr(pipeline_summary, "reason", None),
     }
 
@@ -6039,7 +6079,11 @@ async def _open_binance_depth_connection(
 ) -> tuple[object, object, dict[str, object], list[RawMessage], int]:
     last_error: Exception | None = None
     for attempt in range(1, connect_retries + 1):
-        connection = websockets.connect(websocket_url)
+        connection = websockets.connect(
+            websocket_url,
+            ping_timeout=WS_PING_TIMEOUT_SECONDS,
+            close_timeout=WS_CLOSE_TIMEOUT_SECONDS,
+        )
         websocket = None
         try:
             websocket = await connection.__aenter__()
@@ -6074,9 +6118,13 @@ async def _reopen_binance_depth_connection(
 
     The caller re-uses its existing snapshot anchor and decides via
     `_post_reconnect_alignment_holds` whether the post-reconnect window still bridges that
-    snapshot. A single attempt; the caller handles retry/backoff.
+    snapshot. A single attempt: when it fails the caller ends the segment.
     """
-    connection = websockets.connect(websocket_url)
+    connection = websockets.connect(
+        websocket_url,
+        ping_timeout=WS_PING_TIMEOUT_SECONDS,
+        close_timeout=WS_CLOSE_TIMEOUT_SECONDS,
+    )
     websocket = None
     try:
         websocket = await connection.__aenter__()

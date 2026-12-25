@@ -771,7 +771,12 @@ depth took); the `version` is already captured for that.
 > (`{"method":"PING"}` every 20 s; the `{"msg":"PONG"}` reply has no `channel`, so
 > `_should_emit` drops it) because MEXC closes a subscribed-but-silent connection after
 > ~60 s. Every other venue leaves the keepalive off and relies on the `websockets`
-> library's protocol-level ping/pong — the live Binance collector is unchanged.
+> library's protocol-level ping/pong. All live connects set that library's
+> `ping_timeout` to 60 s (default 20 s; since 2026-12-25): the pong waits behind the
+> unread frames, so the default cut healthy sockets that were 20 s behind and dropped
+> their backlog. Reconnects inside a run are counted in `metrics/summary.jsonl`
+> (`reconnect_count`, `last_disconnect_reason`): on a `none_native` lane each one is a
+> hole the replay verdict cannot see. The verdict itself is unchanged.
 
 > **Data-arrival watchdog.** A feed can ack the subscription and then go
 > *silent-but-connected* — keepalive/ping still flowing, but zero data frames (exactly
@@ -785,11 +790,11 @@ depth took); the `version` is already captured for that.
 > in `recv`. Each fire increments `idle_timeout_count`, recorded in
 > `metrics/summary.jsonl` and surfaced by `health` as a non-blocking
 > `idle_timeout:<worker>` finding for active workers (it self-heals via the fresh
-> segment, so it does not mark the worker blocking). **Default off** (`0.0`) — the live
-> Binance lanes are unaffected; enable per-lane via the ops config
-> (`idle_timeout_seconds`). Complementary to the Bybit keepalive above: keepalive keeps
-> the connection from being dropped; the watchdog catches a connection that stays up but
-> stops delivering.
+> segment, so it does not mark the worker blocking). **Default off** (`0.0`); enable
+> per-lane via the ops config (`idle_timeout_seconds`). The two Binance spot depth
+> lanes run their own socket loop and ignore it. Complementary to the Bybit keepalive
+> above: keepalive keeps the connection from being dropped; the watchdog catches a
+> connection that stays up but stops delivering.
 
 ---
 
@@ -819,7 +824,10 @@ perp lanes poll REST (`binance-futures-rest-worker`), one lane per stream:
 - **`trades`** (`/fapi/v1/aggTrades` → `binance_perp_trades/`): the aggregate-trade
   id is a dense per-symbol counter, and the poll cursor (last seen id + 1) is
   **persisted across segments and restarts**, so the lane is **gap-proof end-to-end**
-  — `gap_detection="sequence"`, same §4.2 bar.
+  — `gap_detection="sequence"`, same §4.2 bar. Its clock-skew gate is 6 h, not 60 s,
+  because a restart catches up by id; the hourly scorer of unscored runs must use the
+  same gate (`max_clock_skew_ms` on `score-binance-perp-trades`; it used 60 s until
+  2026-12-25 and kept 48 complete catch-up runs out of curated).
 - **`depth`** (`/fapi/v1/depth` → `binance_perp_depth/`): per-poll independent
   full-book snapshots, no diff stream — `none_native` (§4.3), each poll is its own
   anchor.
@@ -1663,7 +1671,8 @@ on some prints; kept as sent), `hyperliquid_coin`, `hyperliquid_side_raw`,
   recoverable from there by deduplicating on `tid`.
 - **Verdict.** `tid` is unique but neither dense nor monotonic, so the lane is
   `none_native` and scored by `replay_trades_stream_run` (4.3): structurally clean,
-  NOT gap-proof. Same rotation loss as every WS lane (~5-8 s per 30-min segment,
+  NOT gap-proof. Same rotation loss as every WS lane (~20 s per 30-min segment until
+  2026-12-25, see `docs/windows_service.md`;
   partly recoverable from the snapshot prints above).
 - **Forward-only.** The public WS has no history; coverage starts at the lane's
   first deploy (2026-10-06) and every uncaptured interval is permanent.

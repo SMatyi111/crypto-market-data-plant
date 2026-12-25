@@ -200,8 +200,12 @@ over the lanes named.
 | 2026-09-11 06:10 -> 16:21 | 28 | 9.7-10.2 h | normalized-tree migration incident |
 | 2026-09-13 11:23 -> 23:57 | Binance REST lanes | crash-loop shells (181-277 runs that day vs 48) | fapi outage (ROADMAP 2026-09-17 finding) |
 | 2026-09-20 07:20 -> 10:32 | 38 | 1.6-3.2 h | runner PowerShell memory incident |
+| 2026-10-05 20:12 -> 20:26 | 26 | 5.4-10.6 min | network errors in 27 jobs; cause not identified (added 2026-12-25) |
+| 2026-10-06 05:43 -> 11:38 | websocket trades lanes; `binance_depth`, `bybit_depth`, `okx_perp_depth_solusdt` | 143 trades runs quarantined (1,130,947 events); depth without venue time 274 / 196 / 170 min | Windows "Optimize Drives" defragmenting G: (added 2026-12-25) |
 | 2026-10-06 23:32 -> 10-07 13:38 | 41 | 13.6-14.1 h | 2026-10-06/07 outage (ROADMAP 2026-10-24 finding) |
 | 2026-10-21 01:40 -> 01:54 | all | 14 min | bugcheck + update restarts |
+| 2026-10-27 03:38 -> 03:57 | 37 (all active) | 17.8-18.5 min | box-wide DNS failure (added 2026-12-25) |
+| 2026-11-02 17:54 -> 18:26 | 37 (all active) | 32.0-32.7 min | no error rows in the job ledger; cause not recorded (added 2026-12-25) |
 | 2026-11-12 15:47 -> 16:03 | all | 2.8-6.6 min | OI v20 restart, then a PC crash |
 | 2026-11-12 22:26 -> 23:00 | all | 27.7 min + 6.3-10.1 min | planned shutdown + two update restarts |
 | 2026-11-13 01:59 -> 02:05 | all | 5.5 min | power-off by the OS |
@@ -209,8 +213,9 @@ over the lanes named.
 | 2026-11-20 11:19 -> 11:33 | 43 jobs with DNS errors | 13.3 min on the reference lanes | box-wide DNS failure |
 | 2026-11-22 18:00 -> 18:42 | all | 7.4 + 3.6 + 12.5 min | three OS-upgrade restarts |
 | 2026-11-28 10:27 -> 10:53 | 43 jobs with DNS errors | 25.9 min on the reference lanes | box-wide DNS failure (restart-loop run dirs on the liquidation lanes) |
-| 2026-12-11 12:24-13:41 and 20:18-23:53 | 16 websocket trades lanes; `binance_depth`, `binance_depth_usdc` | 91 trades runs quarantined `excessive_clock_skew` (3-8 per lane, receive lag up to ~900 s) = curated trades holes; Binance spot depth without events for 117.5 / 112.8 min of 20:32-23:18 | cause not identified (no restart, no heartbeat gap) |
+| 2026-12-11 12:24-13:41 and 20:18-23:53 | 16 websocket trades lanes; `binance_depth`, `binance_depth_usdc` | 91 trades runs quarantined `excessive_clock_skew` (3-8 per lane, receive lag up to ~900 s) = curated trades holes; Binance spot depth without events for 117.5 / 112.8 min of 20:32-23:18 | evening window: Windows "Optimize Drives" defragmenting G: (event log: 20:30-23:31 UTC; found 2026-12-25, G: is out of that schedule now). Midday window: cause not identified |
 | 2026-12-15 09:04 -> 09:43 | `deribit_options` | 7 consecutive empty snapshots | Deribit HTTP 503 |
+| 2026-12-25 01:43 -> 02:45 | `binance_depth`, `binance_depth_usdc`, `bybit_depth`, busy trades lanes | about 12 / 10 min of Binance spot depth beyond the normal border holes, one 217 s `bybit_depth` hole, 8 trades runs quarantined (raw kept) | three heavy disk jobs at once (archive copy, a read-only review of this archive, nightly backup); the share of each is not known |
 
 Per-lane caveats from the same audit:
 
@@ -218,7 +223,13 @@ Per-lane caveats from the same audit:
   runs quarantined for `trade_id_gaps` (3.70 M captured events kept out of curated);
   worst day 2026-12-05 (369,108 ids). Smaller on `binance_trades_usdc` (11 runs /
   3,587 ids), `coinbase_trades` (35 / 35,996), `kraken_trades` (21 / 1,370). The gaps
-  coincide with receive lag in bursts; cause not yet diagnosed.
+  coincide with receive lag in bursts. Cause (2026-12-25): the collector's own 20 s ping
+  timeout closed the socket while it was behind and dropped the unread backlog; 60 s
+  since then, see `docs/HISTORY.md`.
+- `okx_perp_trades*` and `bybit_perp_trades`: the same cuts, **inside runs marked
+  replayable**, because the verdict of these lanes cannot see a hole. Measured on
+  2026-12-05 only: 3.51 M OKX ids (BTC 2.01 M, ETH 1.49 M; counted on OKX's own dense
+  trade ids) and 923 s of Bybit BTC perp. The total over all days is not known.
 - `deribit_options`: 281-285 snapshots per UTC day against 288 (mean 283.3 over 14 days).
   Structural: the job is rescheduled 300 s after it finishes, so the real period is ~305 s.
 - `hyperliquid_universe_positions`: 11 holes of 3.2-7.0 h (09-17, 09-19, 09-20, 09-23,

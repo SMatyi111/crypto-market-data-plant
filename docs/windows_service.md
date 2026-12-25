@@ -76,13 +76,22 @@ task that "ran" but produced nothing:
   the pool, so they never consume collector slots. A given job is never launched a
   second time while its previous run is still in flight. Default concurrency is `1`
   (fully serial) when the flag is omitted.
-- **Continuous segments**: each collector lane sets `interval_seconds: 5` and
-  `args.max_segment_seconds: 1800`, so it re-dispatches ~immediately after a segment
-  finalizes and rotates a fresh 30-minute segment by wall-clock time (volume-
-  independent). `segment_count: 100000` is just a safety ceiling — the time bound
-  normally fires first. The only gap is a ~5–8s WS reconnect/respawn per segment
-  (~0.3% of wall-clock). Tuning: raise `max_segment_seconds` for fewer reconnects,
-  or lower `CollectorConcurrency` / `max_segment_seconds` if the box strains under
+- **Continuous segments**: each websocket trades/depth lane sets `interval_seconds: 0`
+  and `args.max_segment_seconds: 1800`, so the next 30-minute segment is dispatched at
+  the first scheduler tick after the last one finalized (`--poll-seconds`, 5 s: 2.5 s on
+  average). A run that ends in an error or within a minute waits at least 5 s
+  (`ops.py::_MIN_RERUN_SECONDS`), so a broken lane cannot respawn in a tight loop.
+  Keep 5 on REST lanes (they catch up by id), one-shot snapshots and the
+  `rotate_at_midnight` liquidation lanes (one segment a day).
+  `segment_count` is a real limit on busy lanes, not only a safety ceiling: at 100,000
+  frames it ended `kraken-btc-depth`, `binance-btc-trades` and `okx-perp-trades` segments
+  early exactly in the busy hours, so those lanes, `okx-eth-perp-trades` and
+  `coinbase-btc-trades` use 300,000 (scoring a run that size peaked at 919 MB in a test,
+  against 325 MB at 100,000). Every segment border is a hole in a websocket lane. Until
+  2026-12-25 it was about 20 s (median 20.7 s on `binance_trades`: 10 s close wait, about
+  7.6 s of interval and poll, the rest process start and subscribe); measure it from the
+  last `received_at` of one run to the first of the next. Tuning: raise
+  `max_segment_seconds` for fewer reconnects, or lower `CollectorConcurrency` / `max_segment_seconds` if the box strains under
   ~10 concurrent collectors.
 - **Heartbeat active set**: `heartbeat.json` reports `current_jobs` — the full list
   of in-flight jobs (`name`, `job_type`, `started_at`) — and keeps `current_job`

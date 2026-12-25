@@ -282,6 +282,47 @@ def test_score_job_min_age_floor_exceeds_longest_live_segment(config_name: str) 
         )
 
 
+@pytest.mark.parametrize("config_name", _SCORED_CONFIGS)
+def test_futures_trades_scorer_is_not_stricter_than_its_worker(config_name: str) -> None:
+    """The REST aggTrades worker scores its own run with a 6 h clock-skew gate (it backfills
+    by id), but the scorer that picks up unscored runs used the generic 60 s default, so a
+    complete catch-up run was rejected only because the worker had not scored it itself
+    (2026-12-25 review)."""
+    from crypto_collector.cli import _job_args
+    from crypto_collector.ops import JobSpec
+
+    payload = json.loads((REPO_ROOT / config_name).read_text(encoding="utf-8"))
+    specs = [JobSpec.from_dict(job) for job in payload["jobs"]]
+    workers = [
+        _job_args(job)
+        for job in specs
+        if job.job_type == "binance-futures-rest-worker" and job.args.get("stream", "trades") == "trades"
+    ]
+    scorers = [
+        _job_args(job)
+        for job in specs
+        if job.job_type == "backfill-trades-replay" and "binance_perp_trades" in str(job.args.get("source_root"))
+    ]
+    assert workers and scorers, f"{config_name}: futures trades worker or scorer missing"
+    gate = max(float(worker.max_clock_skew_ms) for worker in workers)
+    for scorer in scorers:
+        assert scorer.max_clock_skew_ms is not None and float(scorer.max_clock_skew_ms) >= gate
+
+
+@pytest.mark.parametrize("config_name", _SCORED_CONFIGS)
+def test_zero_interval_only_on_websocket_segment_lanes(config_name: str) -> None:
+    """`interval_seconds: 0` closes the hole between two websocket segments. Anywhere else
+    (one-shot snapshots, maintenance, REST polls that catch up by id) it is a busy loop."""
+    payload = json.loads((REPO_ROOT / config_name).read_text(encoding="utf-8"))
+    for job in payload["jobs"]:
+        if int(job["interval_seconds"]) > 0:
+            continue
+        args = job.get("args") or {}
+        assert re.search(r"-(trades|depth)-worker$", job["job_type"]), job["name"]
+        assert int(args.get("max_segment_seconds") or 0) >= 600, job["name"]
+        assert not args.get("rotate_at_midnight"), job["name"]
+
+
 def test_redeploy_uses_task_lifecycle_without_pid_kills_or_lock_deletion() -> None:
     """A shared venv or recycled PID must never be a target for termination."""
     body = (REPO_ROOT / "scripts" / "redeploy_runner.ps1").read_text(encoding="ascii")

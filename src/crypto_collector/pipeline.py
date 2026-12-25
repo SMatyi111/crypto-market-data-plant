@@ -185,6 +185,10 @@ class CollectorPipeline:
                             "reject_counts": self.quality_gate.metrics(),
                             "idle_timeout_count": getattr(self.collector, "idle_timeout_count", 0),
                             "decode_error_count": getattr(self.collector, "decode_error_count", 0),
+                            "reconnect_count": getattr(self.collector, "reconnect_count", 0),
+                            "last_disconnect_reason": getattr(
+                                self.collector, "last_disconnect_reason", None
+                            ),
                             "partial": True,
                         }
                     )
@@ -222,6 +226,12 @@ class CollectorPipeline:
                         # tripped). getattr keeps non-WS collectors (mock) working.
                         "idle_timeout_count": getattr(self.collector, "idle_timeout_count", 0),
                         "decode_error_count": getattr(self.collector, "decode_error_count", 0),
+                        # Connections lost and reopened inside the run: a hole that a
+                        # none_native replay verdict cannot detect.
+                        "reconnect_count": getattr(self.collector, "reconnect_count", 0),
+                        "last_disconnect_reason": getattr(
+                            self.collector, "last_disconnect_reason", None
+                        ),
                         "partial": False,
                     }
                 )

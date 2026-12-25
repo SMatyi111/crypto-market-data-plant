@@ -26,6 +26,30 @@ _MAX_CONSECUTIVE_DECODE_ERRORS = 20
 # ~300 connects/5min, which then surfaces as handshake 429s).
 _CLEAN_CLOSE_STORM_WINDOW_SECONDS = 30.0
 
+# Library-level socket timeouts shared by every live connect (this collector and the
+# two Binance depth connects in cli.py).
+#
+# ping_timeout: while the receive loop is behind (slow disk, late delivery) the pong
+# waits in the same queue as the unread frames, so the library default of 20 s closed a
+# healthy socket ("sent 1011 keepalive ping timeout") and threw the unread backlog away:
+# 226 gaps / 2,593,979 Binance BTCUSDT trade ids, 2026-11-10..12-24. 60 s matches the
+# clock-skew gate: past it the rows are late anyway. It stays bounded so a dead socket
+# is still noticed; the price is that a half-open one is noticed after up to 80 s
+# instead of 40 s where no other watchdog fires first.
+#
+# close_timeout: at a segment end the peer's close frame sits behind the same unread
+# frames, so busy lanes waited the full default 10 s at every rotation. The segment is
+# complete by then; nothing read during that wait is kept.
+WS_PING_TIMEOUT_SECONDS = 60.0
+WS_CLOSE_TIMEOUT_SECONDS = 1.0
+
+
+def disconnect_reason(exc: BaseException) -> str:
+    """Type plus text, bounded: `websockets` raises ConnectionClosedError for every abnormal
+    close, and only its text ("sent 1011 ... keepalive ping timeout") tells our own cut
+    from a TCP drop or a venue policy close."""
+    return f"{type(exc).__name__}: {exc}"[:200]
+
 
 class GenericWebsocketCollector(BaseCollector):
     def __init__(self, config: CollectorConfig) -> None:
@@ -44,6 +68,12 @@ class GenericWebsocketCollector(BaseCollector):
         # Surfaced in metrics/summary.jsonl like idle_timeout_count so a quietly
         # rotting feed is visible to the health report.
         self.decode_error_count = 0
+        # Times the stream resubscribed on a NEW connection inside this segment. Each one
+        # is a hole in the run on a feed without replayable ids (OKX/Bybit trades), which
+        # the replay verdict cannot see. Recorded in metrics/summary.jsonl with the reason of
+        # the latest drop. Connect attempts that never got to subscribe touch neither.
+        self.reconnect_count = 0
+        self.last_disconnect_reason: str | None = None
 
     async def stream(self, limit: int | None = None) -> AsyncIterator[RawMessage]:
         try:
@@ -60,15 +90,23 @@ class GenericWebsocketCollector(BaseCollector):
         clean_close_streak = 0
         last_clean_close_at: float | None = None
         max_attempts = max(1, int(self.config.connect_retries))
+        subscribed_before = False
         while True:
+            subscribed = False
             try:
                 async with websockets.connect(
-                    self.config.websocket_url, max_size=self.config.max_message_bytes
+                    self.config.websocket_url,
+                    max_size=self.config.max_message_bytes,
+                    ping_timeout=WS_PING_TIMEOUT_SECONDS,
+                    close_timeout=WS_CLOSE_TIMEOUT_SECONDS,
                 ) as websocket:
                     if self.session_evidence is not None:
                         self.session_evidence.opened(self.config.websocket_url)
                     pending = await self._subscribe(websocket)
                     attempt = 0
+                    if subscribed_before:
+                        self.reconnect_count += 1
+                    subscribed_before = subscribed = True
                     # Hyperliquid answers every subscribe with an unflagged frame of
                     # its most recent prints; mark the first data frame of each
                     # connection so the normalizer can tag it as a replay.
@@ -207,6 +245,7 @@ class GenericWebsocketCollector(BaseCollector):
                 # successful subscribe) never accrues backoff on this path. Guard the
                 # fast-close storm explicitly: closes spaced wider than the window
                 # are normal (24h policy closes) and reconnect immediately.
+                self.last_disconnect_reason = "remote_close"
                 if self.session_evidence is not None:
                     self.session_evidence.boundary("remote_close")
                 logger.warning("websocket closed cleanly; reconnecting source=%s", self.config.source)
@@ -232,6 +271,8 @@ class GenericWebsocketCollector(BaseCollector):
                     clean_close_streak = 0
                 last_clean_close_at = now
             except Exception as exc:  # noqa: BLE001
+                if subscribed:
+                    self.last_disconnect_reason = disconnect_reason(exc)
                 if self.session_evidence is not None:
                     self.session_evidence.boundary(type(exc).__name__)
                 attempt += 1

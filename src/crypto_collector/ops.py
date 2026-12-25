@@ -20,6 +20,14 @@ from .storage import JsonlSink, RotatingJsonlSink
 
 logger = logging.getLogger(__name__)
 
+# Websocket segment lanes run with `interval_seconds: 0`: the next segment opens as soon as
+# the last one ended, because every idle second is a hole. A run that failed, or that ended
+# within a minute whatever its status, must not use that: a lane that stops at once (broken
+# runtime, 2026-11-16: 45,742 errors; a venue format change that ends every segment after a
+# few frames) would respawn processes and connections without pause.
+_MIN_RERUN_SECONDS = 5.0
+_SHORT_RUN_SECONDS = 60.0
+
 # Job types treated as long-running *collector* jobs by the ops runner. These may run
 # concurrently with one another (up to --collector-concurrency); every other job type
 # is a maintenance job, serialized with itself on a dedicated single-slot executor so
@@ -966,8 +974,12 @@ class OpsRunner:
             self._sched_active.pop(job.name, None)
             self._update_job_counters(result)
             self._sched_run_count += 1
+            delay_seconds = float(job.interval_seconds)
+            run_seconds = (result.finished_at - result.started_at).total_seconds()
+            if result.status == "error" or run_seconds < _SHORT_RUN_SECONDS:
+                delay_seconds = max(delay_seconds, _MIN_RERUN_SECONDS)
             self._sched_next_run_at[job.name] = result.finished_at + timedelta(
-                seconds=job.interval_seconds
+                seconds=delay_seconds
             )
             self._sched_last_result = result
         try:
