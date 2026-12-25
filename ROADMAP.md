@@ -843,7 +843,17 @@ the same restart.
 | ~~2026-12-25~~ DONE 12-25 | Weekly ops audit, done as the full review above. `archive-offload-cold`: last error 2026-12-19, every pass since succeeded (`failed=0`). G: 565 GB free (27.6 %), so the ~2027-01-05 red-line date no longer holds. Last 24 h: 14,830 success / 70 error, 69 of them on the Binance fapi/eapi REST jobs. |
 | 2027-01-01 | Next weekly ops audit, with the one-week check of the 2026-12-25 fix (table at the top). |
 
-**Last ops audit:** 2026-12-18, read-only, 20:39-21:05 UTC (one auditor per subsystem;
+**Last ops audit:** 2026-12-25, read-only, 01:14-11:26 UTC, done as a full review (top
+entry of this file). Live checkout `f3a5c80` == `origin/main`, clean; runner pid 69024
+since 2026-12-19 21:31:39 UTC. All 47 lanes ran every day since 12-18. Last 24 h: 14,830
+success / 70 error (99.53 %), 69 of them Binance fapi/eapi REST jobs.
+`archive-offload-cold` has succeeded on every pass since 12-20. Free: G: 565 GB, I:
+4,542 GB, J: 5,076 GB (I: was 7,510 GB on 12-18; another job is building archive packs
+there, its share was not measured, so the ~2027-04-01 full date needs a new estimate).
+Permanent loss in the window: Binance BTCUSDT trades 12-24 (9.1 % never captured, late
+delivery over the link) and 12-25 01:43-02:45 (`docs/lanes.md`).
+
+**Audit before that:** 2026-12-18, read-only, 20:39-21:05 UTC (one auditor per subsystem;
 the overdue Nov17 audit, done 31 days late). Runner pid 56456 since the **owner restart
 2026-12-10 11:56:24 UTC**, which deployed one config change not recorded here before:
 `archive-offload-cold` `min_age_days` 4 -> 1 (live file only; the `.bak-20261208-owner-age1`
