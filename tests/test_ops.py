@@ -2193,22 +2193,22 @@ def test_same_collector_job_not_launched_twice_while_running(tmp_path: Path) -> 
     assert max_active == 1
 
 
-def test_interval_zero_reruns_success_at_once_but_spaces_errors(tmp_path: Path) -> None:
-    """Websocket lanes run with interval 0 so a finished segment is followed at once. A
-    failing lane must still wait, or it respawns processes in a tight loop."""
+def test_interval_zero_reruns_a_full_segment_at_once_but_spaces_the_rest(tmp_path: Path) -> None:
+    """Websocket lanes run with interval 0 so a finished segment is followed at once. A lane
+    that fails, or stops within a minute, must still wait or it respawns in a tight loop."""
     from crypto_collector.ops import JobRunResult
 
     runner = OpsRunner(tmp_path / "ops", poll_seconds=0, collector_concurrency=1)
     finished = datetime.now(tz=UTC)
 
-    def _delay(status: str, interval_seconds: int) -> float:
+    def _delay(status: str, interval_seconds: int, *, ran_seconds: float = 1800.0) -> float:
         job = _collector_job("lane", "okx-trades-worker", interval_seconds=interval_seconds)
         runner._finalize_run(
             job,
             JobRunResult(
                 job_name=job.name,
                 job_type=job.job_type,
-                started_at=finished,
+                started_at=finished - timedelta(seconds=ran_seconds),
                 finished_at=finished,
                 status=status,
                 message=None,
@@ -2218,6 +2218,7 @@ def test_interval_zero_reruns_success_at_once_but_spaces_errors(tmp_path: Path) 
 
     assert _delay("success", 0) == 0.0
     assert _delay("error", 0) == 5.0
+    assert _delay("success", 0, ran_seconds=3.0) == 5.0
     # Longer intervals are untouched either way.
     assert _delay("success", 3600) == 3600.0
     assert _delay("error", 3600) == 3600.0

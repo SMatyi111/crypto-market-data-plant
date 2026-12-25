@@ -79,8 +79,8 @@ task that "ran" but produced nothing:
 - **Continuous segments**: each websocket trades/depth lane sets `interval_seconds: 0`
   and `args.max_segment_seconds: 1800`, so the next 30-minute segment is dispatched at
   the first scheduler tick after the last one finalized (`--poll-seconds`, 5 s: 2.5 s on
-  average). A run that ends in an error waits at least 5 s
-  (`ops.py::_MIN_ERROR_RERUN_SECONDS`), so a broken lane cannot respawn in a tight loop.
+  average). A run that ends in an error or within a minute waits at least 5 s
+  (`ops.py::_MIN_RERUN_SECONDS`), so a broken lane cannot respawn in a tight loop.
   Keep 5 on REST lanes (they catch up by id), one-shot snapshots and the
   `rotate_at_midnight` liquidation lanes (one segment a day).
   `segment_count` is a real limit on busy lanes, not only a safety ceiling: at 100,000

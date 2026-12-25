@@ -691,7 +691,23 @@ def test_collector_counts_reconnects_and_keeps_the_reason(monkeypatch) -> None:
     collector = _install_collector(monkeypatch, _sockets(), **quick)
     assert len(_run_stream(collector, limit=2)) == 2
     assert collector.reconnect_count == 1
-    assert collector.last_disconnect_reason == "ConnectionResetError"
+    assert collector.last_disconnect_reason == "ConnectionResetError: cut"
+
+    # A handshake that fails before the first subscribe is neither a reconnect nor a drop.
+    collector = _install_collector(monkeypatch, [], **quick)
+    fake = _FakeWebsocketsModule([_ScriptedDepthWebsocket(frames=[ack, frame])])
+    attempts: list[str] = []
+
+    def _connect(url: str, **kwargs: object) -> _FakeConnection:
+        attempts.append(url)
+        if len(attempts) == 1:
+            raise ConnectionResetError("handshake")
+        return fake.connect(url, **kwargs)
+
+    _use_connect(monkeypatch, _connect)
+    assert len(_run_stream(collector, limit=1)) == 1
+    assert len(attempts) == 2
+    assert (collector.reconnect_count, collector.last_disconnect_reason) == (0, None)
 
 
 def test_reconnects_reach_the_run_metrics(tmp_path, monkeypatch) -> None:
@@ -1080,50 +1096,16 @@ def test_collect_depth_segment_batches_fsync_and_loses_no_row(tmp_path, monkeypa
     assert len(calls) < 20, f"{len(calls)} fsyncs for {rows} messages"
 
 
-def test_collect_depth_segment_retries_a_failed_reopen(tmp_path, monkeypatch) -> None:
-    """A reopen that fails once must be retried. The segment used to go back to
-    `async for message in None`, die on a TypeError and leave the retries unused."""
+def test_collect_depth_segment_ends_cleanly_when_the_reopen_fails(tmp_path, monkeypatch) -> None:
+    """A reopen that fails cannot continue the run (missed diffs are never replayed), so the
+    segment ends like any alignment break, with verdict and metrics. It used to go back to
+    `async for message in None` and die on a TypeError, leaving the run unscored."""
     ack = {"result": None, "id": 1}
     _install_fake_depth_runtime(monkeypatch, [], snapshot_last_update_id=110)
     fake = _FakeWebsocketsModule(
         [
-            _ScriptedDepthWebsocket(frames=[ack, _depth_payload(first=106, final=110)]),
-            _ScriptedDepthWebsocket(
-                frames=[
-                    ack,
-                    _depth_payload(first=111, final=115),
-                    _depth_payload(first=116, final=120),
-                ]
-            ),
-        ]
-    )
-    attempts: list[str] = []
-
-    def _connect(url: str, **kwargs: object) -> _FakeConnection:
-        attempts.append(url)
-        if len(attempts) == 2:
-            raise ConnectionResetError("reopen refused")
-        return fake.connect(url, **kwargs)
-
-    _use_connect(monkeypatch, _connect)
-
-    result = asyncio.run(collect_binance_depth_segment(_depth_segment_args(tmp_path)))
-
-    assert len(attempts) == 3
-    assert result["raw_messages"] == 2, result
-    assert result["reconnect_count"] == 1, result
-    assert result["alignment_break_count"] == 0, result
-
-
-def test_collect_depth_segment_gives_up_after_the_retry_budget(tmp_path, monkeypatch) -> None:
-    import pytest
-
-    _install_fake_depth_runtime(monkeypatch, [], snapshot_last_update_id=110)
-    fake = _FakeWebsocketsModule(
-        [
-            _ScriptedDepthWebsocket(
-                frames=[{"result": None, "id": 1}, _depth_payload(first=106, final=110)]
-            )
+            # One frame, then the peer closes.
+            _ScriptedDepthWebsocket(frames=[ack, _depth_payload(first=106, final=112)])
         ]
     )
     attempts: list[str] = []
@@ -1136,9 +1118,18 @@ def test_collect_depth_segment_gives_up_after_the_retry_budget(tmp_path, monkeyp
 
     _use_connect(monkeypatch, _connect)
 
-    with pytest.raises(ConnectionResetError):
-        asyncio.run(collect_binance_depth_segment(_depth_segment_args(tmp_path)))
-    assert len(attempts) == 4  # the open, then connect_retries failed reopens
+    result = asyncio.run(collect_binance_depth_segment(_depth_segment_args(tmp_path)))
+
+    assert len(attempts) == 2
+    assert result["raw_messages"] == 1, result
+    assert result["replayable"] is True, result
+    assert (result["reconnect_count"], result["alignment_break_count"]) == (0, 1)
+    metrics = Path(result["run_path"]) / "metrics" / "summary.jsonl"
+    row = json.loads(metrics.read_text(encoding="utf-8").splitlines()[-1])
+    assert Path(row["replay_summary_path"]).exists()
+    assert row["last_disconnect_reason"] == (
+        "remote_close; reopen: ConnectionResetError: reopen refused"
+    )
 
 
 # --- Phase 2 #1: per-instrument lane source-name composition --------------

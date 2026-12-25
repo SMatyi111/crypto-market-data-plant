@@ -41,7 +41,8 @@ also ends its scheduled retrim). What slowed the disk on 12-03..05 is not known.
 
 **At the border.** At a segment end the peer's close frame sits behind the same unread
 data, so busy lanes waited the full 10 s close timeout; then came `interval_seconds` 5 and
-the scheduler poll. The close timeout is 1 s now, the interval 0 (errors still wait 5 s),
+the scheduler poll. The close timeout is 1 s now, the interval 0 (a run that fails or
+ends within a minute still waits 5 s),
 and the frame cap that ended busy segments early went from 100,000 to 300,000 on five lanes.
 
 **Binance spot depth: a June choice reversed.** The June 2026 throughput fix (below) left
@@ -50,7 +51,12 @@ second; on 12-11 each took long enough to put the lane minutes behind, the socke
 the run ended on an alignment break and the next one started behind again: 113-118 min
 without events. The sinks now follow the lane's batching knobs like every other lane; the
 price is up to one batch (1 s live) of rows on a power cut. A second fault on that path: a
-reopen that failed once died on `async for message in None`, so its retries never ran.
+reopen that failed once died on `async for message in None` and left the run unscored. It
+now ends the run like any alignment break: missed updates are never replayed, so retrying
+the old run could only delay the fresh snapshot.
+
+**Price of the longer timeout.** A half-open connection (no close, no data) is noticed
+after up to 80 s instead of 40 s where no other watchdog fires first.
 
 **Not changed:** verdict rules, schemas, curated data. Old runs are not repaired.
 

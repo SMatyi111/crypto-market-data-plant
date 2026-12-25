@@ -29,9 +29,9 @@ both packages the same day. Branch `claude/ws-gap-fixes`.
 | Part | Live when |
 | --- | --- |
 | `ping_timeout` 60 s and `close_timeout` 1 s on all three live connects | next segment after the live checkout is pulled |
-| Binance spot depth: batched fsync, and a failed reopen is retried instead of crashing | next segment |
+| Binance spot depth: batched fsync, and a failed reopen ends the run cleanly instead of crashing | next segment |
 | `reconnect_count` and `last_disconnect_reason` in `metrics/summary.jsonl` | next segment |
-| a job that ends in an error waits at least 5 s even at interval 0 | runner restart |
+| a job that fails or ends within a minute waits at least 5 s even at interval 0 | runner restart |
 | config: `interval_seconds` 0 on websocket segment lanes; `segment_count` 300,000 on five busy lanes; `max_clock_skew_ms` 6 h on `score-binance-perp-trades`; `idle_timeout_seconds` on the two Binance spot trades lanes; `fsync_interval_ms` 1000 on the two Binance spot depth lanes | runner restart |
 
 Baselines (measured 2026-12-25) and the check one week after the restart:

@@ -18,6 +18,7 @@ from .collectors.generic_ws import (
     GenericWebsocketCollector,
     _backoff_delay,
     _is_retryable_connect_error,
+    disconnect_reason,
 )
 from .collectors.kalshi import (
     DEFAULT_KALSHI_CATEGORY,
@@ -1809,6 +1810,7 @@ async def collect_binance_depth_segment(args: argparse.Namespace) -> dict[str, o
     quarantined_count = 0
     reconnect_count = 0
     alignment_break_count = 0
+    last_disconnect_reason: str | None = None
     alignment_broken = False
     deadline_reached = False
     reconnect_attempts = 0  # consecutive retryable failures since last successful frame
@@ -1886,6 +1888,7 @@ async def collect_binance_depth_segment(args: argparse.Namespace) -> dict[str, o
                 connect_attempts=connect_attempts,
                 reconnect_count=reconnect_count,
                 alignment_break_count=alignment_break_count,
+                last_disconnect_reason=last_disconnect_reason,
                 message_count=message_count,
                 clean_count=clean_count,
                 quarantined_count=quarantined_count,
@@ -1918,6 +1921,7 @@ async def collect_binance_depth_segment(args: argparse.Namespace) -> dict[str, o
                 await connection.__aexit__(None, None, None)
                 connection = None
                 websocket = None
+                last_disconnect_reason = "remote_close"
                 logger.warning(
                     "binance depth websocket closed cleanly; reconnecting-in-place source=binance_depth run=%s",
                     run_paths.base.name,
@@ -1930,6 +1934,7 @@ async def collect_binance_depth_segment(args: argparse.Namespace) -> dict[str, o
                     pass
                 connection = None
                 websocket = None
+                last_disconnect_reason = disconnect_reason(exc)
                 if not _is_retryable_connect_error(exc):
                     raise
                 reconnect_attempts += 1
@@ -1954,38 +1959,31 @@ async def collect_binance_depth_segment(args: argparse.Namespace) -> dict[str, o
             # in the same run. If alignment is broken, we end the segment cleanly so the
             # next segment opens a fresh run with a fresh snapshot (replay invariants
             # require one snapshot anchor per run dir).
-            #
-            # Retried here, not through the outer loop: with no socket left, going back to
-            # `async for message in websocket` raised a TypeError on None and killed the
-            # segment after its first failed reopen.
-            while websocket is None:
-                try:
-                    connection, websocket, buffered_raws = await _reopen_binance_depth_connection(
-                        websockets=websockets,
-                        websocket_url=str(config.websocket_url),
-                        product=str(config.product),
-                        channel=str(config.channel),
-                        resubscribe_buffer_seconds=resubscribe_buffer_seconds,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    if not _is_retryable_connect_error(exc):
-                        raise
-                    reconnect_attempts += 1
-                    if reconnect_attempts >= max_attempts:
-                        raise
-                    delay = _backoff_delay(
-                        attempt=reconnect_attempts,
-                        base=retry_backoff_seconds,
-                        cap=max_backoff_seconds,
-                    )
-                    logger.warning(
-                        "binance depth resubscribe retry run=%s attempt=%d delay=%.2fs error=%s",
-                        run_paths.base.name,
-                        reconnect_attempts,
-                        delay,
-                        exc,
-                    )
-                    await asyncio.sleep(delay)
+            try:
+                connection, websocket, buffered_raws = await _reopen_binance_depth_connection(
+                    websockets=websockets,
+                    websocket_url=str(config.websocket_url),
+                    product=str(config.product),
+                    channel=str(config.channel),
+                    resubscribe_buffer_seconds=resubscribe_buffer_seconds,
+                )
+            except Exception as exc:  # noqa: BLE001
+                if not _is_retryable_connect_error(exc):
+                    raise
+                # No second try. Updates come every 100 ms and are never replayed, so this
+                # run's chain is already broken; retrying only delays the fresh snapshot.
+                # End it like any alignment break: rows, verdict and metrics are written,
+                # and the next segment opens with its own connect retries. (This path used
+                # to go back to `async for message in None` and die on a TypeError.)
+                alignment_break_count += 1
+                alignment_broken = True
+                last_disconnect_reason = f"{last_disconnect_reason}; reopen: {disconnect_reason(exc)}"
+                logger.warning(
+                    "binance depth reopen failed run=%s error=%s; ending segment for fresh snapshot",
+                    run_paths.base.name,
+                    exc,
+                )
+                break
 
             reconnect_count += 1
             reconnect_attempts = 0
@@ -2028,6 +2026,7 @@ async def collect_binance_depth_segment(args: argparse.Namespace) -> dict[str, o
         connect_attempts=connect_attempts,
         reconnect_count=reconnect_count,
         alignment_break_count=alignment_break_count,
+        last_disconnect_reason=last_disconnect_reason,
         message_count=message_count,
         clean_count=clean_count,
         quarantined_count=quarantined_count,
@@ -2052,6 +2051,7 @@ def _finalize_depth_segment(
     parquet_sink: ParquetDatasetSink | None,
     metrics_sink: JsonlSink,
     deadline_reached: bool = False,
+    last_disconnect_reason: str | None = None,
 ) -> dict[str, object]:
     if parquet_sink is not None:
         parquet_sink.flush()
@@ -2070,6 +2070,7 @@ def _finalize_depth_segment(
             "connect_attempts": connect_attempts,
             "reconnect_count": reconnect_count,
             "alignment_break_count": alignment_break_count,
+            "last_disconnect_reason": last_disconnect_reason,
             "deadline_reached": deadline_reached,
             "replayable": replayable,
             "replay_findings": findings,
@@ -6117,7 +6118,7 @@ async def _reopen_binance_depth_connection(
 
     The caller re-uses its existing snapshot anchor and decides via
     `_post_reconnect_alignment_holds` whether the post-reconnect window still bridges that
-    snapshot. A single attempt; the caller handles retry/backoff.
+    snapshot. A single attempt: when it fails the caller ends the segment.
     """
     connection = websockets.connect(
         websocket_url,
