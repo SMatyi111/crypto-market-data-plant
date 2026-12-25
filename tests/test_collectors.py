@@ -614,6 +614,157 @@ def test_collect_depth_segment_idle_timeout_surfaces_metric(tmp_path, monkeypatc
     assert (run_path / "metrics" / "replay_summary.json").exists()
 
 
+# --- Socket timeouts and reconnect accounting (2026-12-25 review) ----------
+
+
+def _use_connect(monkeypatch, connect) -> None:
+    import sys
+
+    monkeypatch.setitem(sys.modules, "websockets", SimpleNamespace(connect=connect))
+
+
+def test_live_connects_set_ping_and_close_timeouts(tmp_path, monkeypatch) -> None:
+    """All three live connect sites must override the library defaults: a 20 s ping
+    timeout cut healthy sockets that were merely behind, and a 10 s close timeout was
+    waited out at every rotation of a busy lane."""
+    from websockets import connect as real_connect  # resolved before the fakes go in
+
+    seen: list[dict] = []
+
+    def _recording(fake: _FakeWebsocketsModule):
+        def _connect(url: str, **kwargs: object) -> _FakeConnection:
+            seen.append(kwargs)
+            return fake.connect(url, **kwargs)
+
+        return _connect
+
+    ack = {"result": None, "id": 1}
+    collector = _install_collector(monkeypatch, [])
+    generic = _FakeWebsocketsModule(
+        [_ScriptedDepthWebsocket(frames=[ack, {"e": "depthUpdate", "s": "BTCUSDT"}])]
+    )
+    _use_connect(monkeypatch, _recording(generic))
+    assert len(_run_stream(collector, limit=1)) == 1
+
+    # Binance depth: the opening connect and the reopen after a drop.
+    _install_fake_depth_runtime(monkeypatch, [], snapshot_last_update_id=110)
+    depth = _FakeWebsocketsModule(
+        [
+            _ScriptedDepthWebsocket(frames=[ack, _depth_payload(first=106, final=110)]),
+            _ScriptedDepthWebsocket(frames=[ack, _depth_payload(first=111, final=115)]),
+        ]
+    )
+    _use_connect(monkeypatch, _recording(depth))
+    result = asyncio.run(collect_binance_depth_segment(_depth_segment_args(tmp_path, count=1)))
+    assert result["reconnect_count"] == 1, result
+
+    assert len(seen) == 3
+    for kwargs in seen:
+        assert kwargs["ping_timeout"] == 60.0
+        assert kwargs["close_timeout"] == 1.0
+
+    # The installed library must accept both names (a typo would fail only live).
+    async def _build() -> None:
+        for kwargs in seen:
+            real_connect("ws://127.0.0.1:1", **kwargs)
+
+    asyncio.run(_build())
+
+
+def test_collector_counts_reconnects_and_keeps_the_reason(monkeypatch) -> None:
+    """A dropped connection is a hole in the run. The replay verdict cannot see it on
+    feeds without provable ids, so the collector counts it; the first connect is not one."""
+    ack = {"result": None, "id": 1}
+    frame = {"e": "depthUpdate", "s": "BTCUSDT"}
+
+    def _sockets() -> list[_ScriptedDepthWebsocket]:
+        return [
+            _ScriptedDepthWebsocket(frames=[ack, frame, ConnectionResetError("cut")]),
+            _ScriptedDepthWebsocket(frames=[ack, frame]),
+        ]
+
+    quick = {"retry_backoff_seconds": 0.0, "max_backoff_seconds": 0.0}
+    collector = _install_collector(monkeypatch, _sockets(), **quick)
+    assert len(_run_stream(collector, limit=1)) == 1
+    assert (collector.reconnect_count, collector.last_disconnect_reason) == (0, None)
+
+    collector = _install_collector(monkeypatch, _sockets(), **quick)
+    assert len(_run_stream(collector, limit=2)) == 2
+    assert collector.reconnect_count == 1
+    assert collector.last_disconnect_reason == "ConnectionResetError"
+
+
+def test_reconnects_reach_the_run_metrics(tmp_path, monkeypatch) -> None:
+    ack = {"type": "subscriptions", "channels": [{"name": "level2_50"}]}
+    book = _coinbase_l2_snapshot(bids=[["50000.0", "1.0"]], asks=[["50001.0", "2.0"]])
+    fake = _FakeWebsocketsModule(
+        [
+            _ScriptedDepthWebsocket(frames=[ack, book]),  # then a clean close
+            _ScriptedDepthWebsocket(frames=[ack, book]),
+        ]
+    )
+    _install_fake_trades_runtime(monkeypatch, _ScriptedDepthWebsocket(frames=[]))
+    _use_connect(monkeypatch, fake.connect)
+
+    result = asyncio.run(
+        collect_coinbase_depth_segment(
+            SimpleNamespace(
+                symbol="BTC-USD",
+                channel="level2_50",
+                count=2,
+                output_root=tmp_path,
+                source_suffix="",
+                deadline_utc=None,
+                idle_timeout_seconds=0.0,
+            )
+        )
+    )
+
+    assert result["reconnect_count"] == 1, result
+    rows = (Path(result["run_path"]) / "metrics" / "summary.jsonl").read_text(encoding="utf-8")
+    last = json.loads(rows.splitlines()[-1])
+    assert last["reconnect_count"] == 1
+    assert last["last_disconnect_reason"] == "remote_close"
+
+
+def test_segment_end_does_not_wait_for_a_flooding_peer() -> None:
+    """Real sockets: a server that keeps sending must not hold the segment end for the
+    library's 10 s close timeout (about 8 min a day on each busy lane)."""
+    import time
+
+    import websockets
+
+    async def _flood(ws) -> None:
+        await ws.recv()
+        await ws.send(json.dumps({"result": None, "id": 1}))
+        frame = json.dumps({"e": "depthUpdate", "s": "BTCUSDT", "pad": "x" * 2000})
+        try:
+            while True:
+                await ws.send(frame)
+        except websockets.ConnectionClosed:
+            return
+
+    async def _drive() -> float:
+        async with websockets.serve(_flood, "127.0.0.1", 0, close_timeout=0.1) as server:
+            port = server.sockets[0].getsockname()[1]
+            collector = GenericWebsocketCollector(
+                config=CollectorConfig(
+                    source="binance",
+                    output_root=Path("data"),
+                    product="BTCUSDT",
+                    channel="depth",
+                    websocket_url=f"ws://127.0.0.1:{port}",
+                    subscription_style="binance",
+                )
+            )
+            last_frame = 0.0
+            async for _ in collector.stream(limit=200):
+                last_frame = time.monotonic()
+            return time.monotonic() - last_frame
+
+    assert asyncio.run(_drive()) < 5.0
+
+
 def test_reopen_binance_depth_connection_buffers_frames_no_snapshot_fetch(monkeypatch) -> None:
     """`_reopen_binance_depth_connection` must NOT call the REST snapshot endpoint;
     that's the whole point of reconnect-in-place. It returns buffered data frames so the
@@ -869,6 +1020,125 @@ def test_collect_depth_segment_ends_segment_when_alignment_broken(tmp_path, monk
     # the worker loop's next segment is what fetches a fresh snapshot.
     assert len(snapshot_calls) == 1, result
     assert result["raw_messages"] == 0, result  # nothing processed pre-disconnect
+
+
+def _depth_segment_args(tmp_path, **overrides) -> SimpleNamespace:
+    values = dict(
+        symbol="btcusdt",
+        speed="100ms",
+        count=2,
+        output_root=tmp_path,
+        snapshot_limit=10,
+        snapshot_base_url="https://example.test/depth",
+        connect_retries=3,
+        retry_backoff_seconds=0.0,
+        max_backoff_seconds=0.0,
+        resubscribe_buffer_seconds=0.2,
+        snapshot_anchor_timeout_seconds=0.2,
+    )
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def test_collect_depth_segment_batches_fsync_and_loses_no_row(tmp_path, monkeypatch) -> None:
+    """The Binance depth sinks must honour the lane's fsync knobs. They ignored them and
+    fsynced raw and clean once per message, which a slow disk cannot sustain at 10/s."""
+    import os
+
+    calls: list[int] = []
+    real_fsync = os.fsync
+
+    def _counting_fsync(fd: int) -> None:
+        calls.append(fd)
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", _counting_fsync)
+    rows = 100
+    frames = [{"result": None, "id": 1}]
+    frames += [_depth_payload(first=111 + i, final=111 + i) for i in range(rows)]
+    _install_fake_depth_runtime(
+        monkeypatch, [_ScriptedDepthWebsocket(frames=frames)], snapshot_last_update_id=110
+    )
+
+    result = asyncio.run(
+        collect_binance_depth_segment(
+            _depth_segment_args(
+                tmp_path,
+                count=rows,
+                jsonl_fsync=True,
+                fsync_interval_events=64,
+                fsync_interval_ms=0,
+            )
+        )
+    )
+
+    assert result["raw_messages"] == rows, result
+    run = Path(result["run_path"])
+    assert len((run / "raw" / "messages.jsonl").read_text(encoding="utf-8").splitlines()) == rows
+    # + 1: the REST snapshot row opens the clean file.
+    assert len((run / "clean" / "events.jsonl").read_text(encoding="utf-8").splitlines()) == rows + 1
+    assert len(calls) < 20, f"{len(calls)} fsyncs for {rows} messages"
+
+
+def test_collect_depth_segment_retries_a_failed_reopen(tmp_path, monkeypatch) -> None:
+    """A reopen that fails once must be retried. The segment used to go back to
+    `async for message in None`, die on a TypeError and leave the retries unused."""
+    ack = {"result": None, "id": 1}
+    _install_fake_depth_runtime(monkeypatch, [], snapshot_last_update_id=110)
+    fake = _FakeWebsocketsModule(
+        [
+            _ScriptedDepthWebsocket(frames=[ack, _depth_payload(first=106, final=110)]),
+            _ScriptedDepthWebsocket(
+                frames=[
+                    ack,
+                    _depth_payload(first=111, final=115),
+                    _depth_payload(first=116, final=120),
+                ]
+            ),
+        ]
+    )
+    attempts: list[str] = []
+
+    def _connect(url: str, **kwargs: object) -> _FakeConnection:
+        attempts.append(url)
+        if len(attempts) == 2:
+            raise ConnectionResetError("reopen refused")
+        return fake.connect(url, **kwargs)
+
+    _use_connect(monkeypatch, _connect)
+
+    result = asyncio.run(collect_binance_depth_segment(_depth_segment_args(tmp_path)))
+
+    assert len(attempts) == 3
+    assert result["raw_messages"] == 2, result
+    assert result["reconnect_count"] == 1, result
+    assert result["alignment_break_count"] == 0, result
+
+
+def test_collect_depth_segment_gives_up_after_the_retry_budget(tmp_path, monkeypatch) -> None:
+    import pytest
+
+    _install_fake_depth_runtime(monkeypatch, [], snapshot_last_update_id=110)
+    fake = _FakeWebsocketsModule(
+        [
+            _ScriptedDepthWebsocket(
+                frames=[{"result": None, "id": 1}, _depth_payload(first=106, final=110)]
+            )
+        ]
+    )
+    attempts: list[str] = []
+
+    def _connect(url: str, **kwargs: object) -> _FakeConnection:
+        attempts.append(url)
+        if len(attempts) > 1:
+            raise ConnectionResetError("reopen refused")
+        return fake.connect(url, **kwargs)
+
+    _use_connect(monkeypatch, _connect)
+
+    with pytest.raises(ConnectionResetError):
+        asyncio.run(collect_binance_depth_segment(_depth_segment_args(tmp_path)))
+    assert len(attempts) == 4  # the open, then connect_retries failed reopens
 
 
 # --- Phase 2 #1: per-instrument lane source-name composition --------------

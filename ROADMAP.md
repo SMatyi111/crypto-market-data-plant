@@ -8,7 +8,7 @@ changes scope or state. Companion docs:
 - [`STANDARDS.md`](STANDARDS.md) — the data contract (schemas, replayability, retention)
 - [`docs/HISTORY.md`](docs/HISTORY.md) — resolved-work narrative (what was fixed, and why)
 
-Last updated: **2026-12-21**.
+Last updated: **2026-12-25**.
 
 > **Operating mode — safe shaping (owner directive, 2026-07-04).** No extended
 > building on Claude's initiative: no new venues, lanes, or instruments, no big
@@ -18,6 +18,36 @@ Last updated: **2026-12-21**.
 > explicit owner ask to start.
 
 ---
+
+## Fix - ids lost inside runs and at every segment border (PR, 2026-12-25; not deployed)
+
+A read-only review of the whole plant (2026-12-25, one reviewer per subsystem, findings
+checked against the code and the stored runs) found one cause behind most missing trade
+ids and one behind the border holes; the story is in `docs/HISTORY.md`. Owner approved
+both packages the same day. Branch `claude/ws-gap-fixes`.
+
+| Part | Live when |
+| --- | --- |
+| `ping_timeout` 60 s and `close_timeout` 1 s on all three live connects | next segment after the live checkout is pulled |
+| Binance spot depth: batched fsync, and a failed reopen is retried instead of crashing | next segment |
+| `reconnect_count` and `last_disconnect_reason` in `metrics/summary.jsonl` | next segment |
+| a job that ends in an error waits at least 5 s even at interval 0 | runner restart |
+| config: `interval_seconds` 0 on websocket segment lanes; `segment_count` 300,000 on five busy lanes; `max_clock_skew_ms` 6 h on `score-binance-perp-trades`; `idle_timeout_seconds` on the two Binance spot trades lanes; `fsync_interval_ms` 1000 on the two Binance spot depth lanes | runner restart |
+
+Baselines (measured 2026-12-25) and the check one week after the restart:
+
+| Measure | Before | Expected |
+| --- | --- | --- |
+| hole between two `binance_trades` segments, median | 20.7 s | about 12 s with the code, about 7 s with the config |
+| `binance_trades` ids lost at borders | 2.41 % (12-04..12-24) | under 0.7 % |
+| `binance_trades` ids lost inside runs | 1.3 % (30 days) | under 0.5 % |
+| Binance spot depth without events per normal day | 17.5 / 16.3 min (BTCUSDT / BTCUSDC) | under 7 min |
+
+Watch on the first busy day: memory while a 300,000-frame run is scored (919 MB peak in a
+test; five lanes). If a number does not move, read `last_disconnect_reason` first.
+Not part of this: larger write batches on the trades lanes, a check of the OKX id chain,
+re-scoring old runs, refilling Binance trades from the public files (each needs an owner
+yes; the first two change STANDARDS).
 
 ## Fix - wallet-flow overlap fills repeat once per offload cycle (PR, 2026-12-21; not deployed)
 
@@ -810,7 +840,8 @@ the same restart.
 | ~~2026-06-19~~ DONE 06-24 | The 06-17 `robocopy /MINAGE:3` move never finished (~88% of partitions still on G:), leaving G: at **3.9 GB free**. First retry (06-22) was killed by the Bash tool's 10-min timeout after freeing ~57 GB. Relaunched **detached via `Start-Process`** (pid 48444) so it survives session/tool teardown -> **COMPLETED 2026-06-24 16:19, FAILED: 0** (45.29 M files / 555 GB moved G:->`D:\market_archive_cold`). **G: now 489 GB free.** D: holds 113,407 normalized partitions (full set). 1 partition / 2 parquet files remain on G: -- robocopy *skipped* them (already byte-present on D: from the 06-17 partial), so redundant not stranded; immaterial (489 GB free). Lesson: long-running moves must be detached, never run inside a Bash call (10-min cap). |
 | ~~2026-07-26~~ DONE 08-01 | **Text raw offload wired for the next restart.** `archive-offload-text` is enabled in `ops.live.local.json` with the indexed promotion/quarantine gate, preserve-first aged-run backstop, byte-verified cold move, and `write_report:false` so it cannot replace the market health report. It remains inert until the guarded elevated runner restart. |
 | ~~2026-11-17~~ DONE LATE 12-18 | Weekly ops audit, 31 days overdue; record under **Last ops audit** below. |
-| 2026-12-25 | Next weekly ops audit. Check first: `archive-offload-cold` status, the wedged SOL liquidation run, G: free vs the ~2027-01-05 red-line date. |
+| ~~2026-12-25~~ DONE 12-25 | Weekly ops audit, done as the full review above. `archive-offload-cold`: last error 2026-12-19, every pass since succeeded (`failed=0`). G: 565 GB free (27.6 %), so the ~2027-01-05 red-line date no longer holds. Last 24 h: 14,830 success / 70 error, 69 of them on the Binance fapi/eapi REST jobs. |
+| 2027-01-01 | Next weekly ops audit, with the one-week check of the 2026-12-25 fix (table at the top). |
 
 **Last ops audit:** 2026-12-18, read-only, 20:39-21:05 UTC (one auditor per subsystem;
 the overdue Nov17 audit, done 31 days late). Runner pid 56456 since the **owner restart

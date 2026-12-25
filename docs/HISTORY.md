@@ -7,6 +7,53 @@ git log + the merged PR descriptions; this file keeps the *why*.
 
 ---
 
+## 2026-12-25 - websocket lanes: why ids went missing inside runs and at every border
+
+**What was seen.** 226 gaps with 2,593,979 missing Binance BTCUSDT trade ids between
+2026-11-10 and 12-24, 124 of 2,772 runs rejected for it, always together with receive
+lag; and about 20 s without data at every segment border on the busy lanes.
+
+**Inside a run.** The `websockets` library pings every 20 s and closes the socket when no
+pong came for 20 s. The pong arrives in the same byte stream as the data, so a client that
+is more than 20 s behind closes a healthy connection itself ("sent 1011 keepalive ping
+timeout") and loses everything it had not read. Two different things put the lanes that
+far behind: slow fsyncs (about 87 % of the ids: 12-03..05 and 12-11) and data that came
+late over the Binance link (12-24). On OKX and Bybit the same cuts left holes inside runs
+marked replayable (`docs/lanes.md`, per-lane caveats). The timeout is now 60 s, equal to the clock-skew gate.
+Loopback test with the real collector (`websockets` 16.0, 400 messages a second, a client
+that keeps up with 60 % of them for a while):
+
+| Slow for | Timeout | Largest lag | Ids lost |
+| --- | --- | --- | --- |
+| 90 s | 20 s (before) | 24.6 s | 10,221 |
+| 90 s | 60 s (now) | 32.8 s | 0 |
+| 200 s | 20 s (before) | 24.9 s | about 20,500 (two cuts) |
+| 200 s | 60 s (now) | 64.0 s | 25,956 (one cut) |
+
+So it saves every backlog shorter than 60 s. A longer one is still cut, and then costs
+as much as before; only a faster disk path or no timeout would save that.
+A run whose lag passed 60 s is rejected by the clock-skew gate in any case; its raw is kept.
+
+**What made the disk slow.** Windows "Optimize Drives" defragmented G: on 10-06
+05:43-11:38 UTC and on 12-11 20:30-23:31 UTC: every busy lane fell behind when each pass
+reached G: and recovered when it ended. G: is out of that schedule since 2026-12-25 (which
+also ends its scheduled retrim). What slowed the disk on 12-03..05 is not known.
+
+**At the border.** At a segment end the peer's close frame sits behind the same unread
+data, so busy lanes waited the full 10 s close timeout; then came `interval_seconds` 5 and
+the scheduler poll. The close timeout is 1 s now, the interval 0 (errors still wait 5 s),
+and the frame cap that ended busy segments early went from 100,000 to 300,000 on five lanes.
+
+**Binance spot depth: a June choice reversed.** The June 2026 throughput fix (below) left
+this lane on one fsync per event and file. At 10 messages a second that needs 20 fsyncs a
+second; on 12-11 each took long enough to put the lane minutes behind, the socket was cut,
+the run ended on an alignment break and the next one started behind again: 113-118 min
+without events. The sinks now follow the lane's batching knobs like every other lane; the
+price is up to one batch (1 s live) of rows on a power cut. A second fault on that path: a
+reopen that failed once died on `async for message in None`, so its retries never ran.
+
+**Not changed:** verdict rules, schemas, curated data. Old runs are not repaired.
+
 ## 2026-12-21 - wallet-flow: the overlap fills, not a lagging high-water, still repeated after #114
 
 **What was seen.** A day after PR #114 went live, 1,808 hot wallet-flow rows had
@@ -768,7 +815,8 @@ Condensed; each PR description carries the detail.
   from per-event `jsonl_fsync` disk latency, tripping the 60 s clock-skew gate so
   segments stopped promoting. Fix: **batched fsync** in the JSONL sinks (flush every
   line so no torn tails; fsync every 64 events / 200 ms; final batch on close) with
-  per-lane knobs. Trade lanes are batched-durable; Binance depth keeps per-event fsync.
+  per-lane knobs. Trade lanes are batched-durable; Binance depth keeps per-event fsync
+  (reversed 2026-12-25, see the top entry).
 - **Phase 5 — OKX spot + linear perp (PR #10):** new normalizers + a `chain_sequence`
   replay mode validating OKX's `prevSeqId`/`seqId` **linked chain by equality**
   (ids aren't contiguous; the link is) — making OKX the second provably-replayable

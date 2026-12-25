@@ -3,7 +3,7 @@
     {
       "name": "binance-btc-depth",
       "job_type": "binance-depth-worker",
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "// normalized_parquet": "Hot-path normalized Parquet retired 2026-09-10 (owner decision, ROADMAP Decision queue / STANDARDS 2.2 v13): the tree had no reader, 229 GB / 15.4 M files on G:, ~2.4 GB/day. Raw + curated unaffected; flip back per lane to resume.",
         "normalized_parquet": false,
@@ -17,14 +17,14 @@
         "output_root": "G:\\market_archive\\raw\\market",
         "ops_root": "G:\\market_archive\\ops",
         "normalized_root": "G:\\market_archive\\normalized\\market",
-        "max_segment_seconds": 1800
+        "max_segment_seconds": 1800, "fsync_interval_ms": 1000
       }
     },
     {
       "// jsonl durability": "jsonl_fsync=true BATCHES fsync: every line is flushed (so a hard kill can't tear the final record) but the disk-blocking fsync runs only every fsync_interval_events events OR fsync_interval_ms ms, whichever comes first. This lifts the per-event-fsync throughput ceiling that backed the hottest BTC lanes up past the 60s clock-skew gate, while staying crash-durable (a clean stop fsyncs the final batch). Omit both interval knobs to inherit the safe pipeline default (64 events / 200 ms); set jsonl_fsync=false to opt out entirely to buffered, never-fsynced JSONL.",
       "name": "binance-btc-trades",
       "job_type": "binance-trades-worker",
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "symbol": "btcusdt",
         "channel": "trade",
@@ -32,13 +32,13 @@
         "fsync_interval_events": 64,
         "fsync_interval_ms": 200,
         "normalized_parquet": false,
-        "segment_count": 100000,
+        "segment_count": 300000,
         "max_segments": 1,
         "cooldown_seconds": 1.0,
         "output_root": "G:\\market_archive\\raw\\market",
         "ops_root": "G:\\market_archive\\ops",
         "normalized_root": "G:\\market_archive\\normalized\\trades",
-        "max_segment_seconds": 1800
+        "max_segment_seconds": 1800, "idle_timeout_seconds": 120
       }
     },
     {
@@ -46,7 +46,7 @@
       "name": "binance-eth-depth",
       "job_type": "binance-depth-worker",
       "enabled": false,
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "symbol": "ethusdt",
         "speed": "100ms",
@@ -67,7 +67,7 @@
       "name": "binance-eth-trades",
       "job_type": "binance-trades-worker",
       "enabled": false,
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "symbol": "ethusdt",
         "channel": "trade",
@@ -89,11 +89,11 @@
       "name": "coinbase-btc-trades",
       "job_type": "coinbase-trades-worker",
       "enabled": false,
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "symbol": "BTC-USD",
         "channel": "matches",
-        "segment_count": 100000,
+        "segment_count": 300000,
         "max_segments": 1,
         "cooldown_seconds": 1.0,
         "worker_name": "coinbase-trades-worker",
@@ -133,7 +133,7 @@
       "name": "coinbase-btc-depth",
       "job_type": "coinbase-depth-worker",
       "enabled": false,
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "symbol": "BTC-USD",
         "channel": "level2_50",
@@ -177,7 +177,7 @@
       "name": "kraken-btc-trades",
       "job_type": "kraken-trades-worker",
       "enabled": false,
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "symbol": "BTC/USD",
         "channel": "trade",
@@ -221,7 +221,7 @@
       "name": "bybit-btc-trades",
       "job_type": "bybit-trades-worker",
       "enabled": false,
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "symbol": "BTCUSDT",
         "channel": "publicTrade",
@@ -265,7 +265,7 @@
       "name": "bybit-btc-depth",
       "job_type": "bybit-depth-worker",
       "enabled": false,
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "symbol": "BTCUSDT",
         "channel": "orderbook.50",
@@ -309,11 +309,11 @@
       "name": "kraken-btc-depth",
       "job_type": "kraken-depth-worker",
       "enabled": false,
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "symbol": "BTC/USD",
         "channel": "book",
-        "segment_count": 100000,
+        "segment_count": 300000,
         "max_segments": 1,
         "cooldown_seconds": 1.0,
         "worker_name": "kraken-depth-worker",
@@ -353,7 +353,7 @@
       "name": "mexc-btc-trades",
       "job_type": "mexc-trades-worker",
       "enabled": false,
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "symbol": "BTCUSDT",
         "channel": "spot@public.aggre.deals.v3.api.pb",
@@ -398,7 +398,7 @@
       "name": "mexc-btc-depth",
       "job_type": "mexc-depth-worker",
       "enabled": false,
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "symbol": "BTCUSDT",
         "channel": "spot@public.limit.depth.v3.api.pb",
@@ -591,7 +591,7 @@
       "name": "binance-btcusdc-depth",
       "job_type": "binance-depth-worker",
       "enabled": false,
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "symbol": "btcusdc",
         "speed": "100ms",
@@ -605,7 +605,7 @@
         "output_root": "G:\\market_archive\\raw\\market",
         "ops_root": "G:\\market_archive\\ops",
         "normalized_root": "G:\\market_archive\\normalized\\market",
-        "max_segment_seconds": 1800
+        "max_segment_seconds": 1800, "fsync_interval_ms": 1000
       }
     },
     {
@@ -658,7 +658,7 @@
       "name": "binance-btcusdc-trades",
       "job_type": "binance-trades-worker",
       "enabled": false,
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "symbol": "btcusdc",
         "channel": "trade",
@@ -672,7 +672,7 @@
         "output_root": "G:\\market_archive\\raw\\market",
         "ops_root": "G:\\market_archive\\ops",
         "normalized_root": "G:\\market_archive\\normalized\\trades",
-        "max_segment_seconds": 1800
+        "max_segment_seconds": 1800, "idle_timeout_seconds": 300
       }
     },
     {
@@ -716,7 +716,7 @@
       "name": "bybit-perp-trades",
       "job_type": "bybit-trades-worker",
       "enabled": false,
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "symbol": "BTCUSDT",
         "channel": "publicTrade",
@@ -776,7 +776,7 @@
       "name": "bybit-perp-depth",
       "job_type": "bybit-depth-worker",
       "enabled": false,
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "symbol": "BTCUSDT",
         "channel": "orderbook.50",
@@ -1294,7 +1294,7 @@
       "name": "binance-perp-trades",
       "job_type": "binance-trades-worker",
       "enabled": false,
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "args": {
         "symbol": "btcusdt",
         "channel": "aggTrade",
@@ -1344,7 +1344,7 @@
       "args": {
         "source_root": "G:\\market_archive\\raw\\market\\binance_perp_trades",
         "limit": 1000,
-        "max_age_hours": 168
+        "max_age_hours": 168, "max_clock_skew_ms": 21600000
       }
     },
     {
@@ -1464,7 +1464,7 @@
     {
       "name": "okx-btc-trades",
       "job_type": "okx-trades-worker",
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "enabled": false,
       "args": {
         "symbol": "BTC-USDT",
@@ -1521,7 +1521,7 @@
     {
       "name": "okx-btc-depth",
       "job_type": "okx-depth-worker",
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "enabled": false,
       "args": {
         "symbol": "BTC-USDT",
@@ -1566,13 +1566,13 @@
     {
       "name": "okx-perp-trades",
       "job_type": "okx-trades-worker",
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "enabled": false,
       "args": {
         "symbol": "BTC-USDT",
         "channel": "trades",
         "market": "linear",
-        "segment_count": 100000,
+        "segment_count": 300000,
         "max_segments": 1,
         "cooldown_seconds": 1.0,
         "worker_name": "okx-trades-worker-perp",
@@ -1623,7 +1623,7 @@
     {
       "name": "hyperliquid-btc-trades",
       "job_type": "hyperliquid-trades-worker",
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "enabled": false,
       "args": {
         "normalized_parquet": false,
@@ -1681,7 +1681,7 @@
     {
       "name": "okx-perp-depth",
       "job_type": "okx-depth-worker",
-      "interval_seconds": 5,
+      "interval_seconds": 0,
       "enabled": false,
       "args": {
         "symbol": "BTC-USDT",
