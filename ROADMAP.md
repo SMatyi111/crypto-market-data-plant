@@ -19,12 +19,17 @@ Last updated: **2026-12-25**.
 
 ---
 
-## Fix - ids lost inside runs and at every segment border (PR, 2026-12-25; not deployed)
+## Fix - ids lost inside runs and at every segment border (PR #116, live 2026-12-25)
 
 A read-only review of the whole plant (2026-12-25, one reviewer per subsystem, findings
 checked against the code and the stored runs) found one cause behind most missing trade
 ids and one behind the border holes; the story is in `docs/HISTORY.md`. Owner approved
-both packages the same day. Branch `claude/ws-gap-fixes`.
+both packages the same day.
+
+**Deployed.** Code: live checkout pulled to `3ea3767` at 11:45:21 UTC. Config: one restart
+with `scripts/redeploy_runner.ps1 -Apply` at 12:56:40 UTC, runner pid 69024 -> 99488
+(backup of the old config: `ops.live.local.json.bak-20261225-gap-fixes`). All 43 workers
+were back within two minutes; the restart itself cost 7-19 s per websocket lane.
 
 | Part | Live when |
 | --- | --- |
@@ -33,6 +38,28 @@ both packages the same day. Branch `claude/ws-gap-fixes`.
 | `reconnect_count` and `last_disconnect_reason` in `metrics/summary.jsonl` | next segment |
 | a job that fails or ends within a minute waits at least 5 s even at interval 0 | runner restart |
 | config: `interval_seconds` 0 on websocket segment lanes; `segment_count` 300,000 on five busy lanes; `max_clock_skew_ms` 6 h on `score-binance-perp-trades`; `idle_timeout_seconds` on the two Binance spot trades lanes; `fsync_interval_ms` 1000 on the two Binance spot depth lanes | runner restart |
+
+First measurements, same day (last row of one run to the first of the next, all 29
+websocket trades and depth lanes):
+
+| Part of a border, median | code only (12:16-12:56) | code + config, 1st border (13:27) | 2nd border (13:57) |
+| --- | --- | --- | --- |
+| last row -> job finished (close, scoring) | 0.8 s | 9.9 s | 2.0 s |
+| scheduler wait | 8.0 s | 3.1 s | 3.1 s |
+| new job -> first row | 2.3 s | 4.8 s | 3.6 s |
+| whole hole | 11.4 s | 17.5 s | 8.5 s |
+| `binance_trades` / `binance_depth` | 12.9 / 10.9 s | 17.2 / 23.9 s | 6.6 / 10.5 s |
+
+The scheduler wait fell as planned, but **the restart put all 29 lanes in step**: they
+closed, scored and started in the same seconds and waited for each other. That was not in
+the plan. It wears off by itself: at the second border it was mostly gone, and after the
+2026-12-19 restart the segments finishing within 10 s of each other went from 18 (median)
+in the first hour to 3 after ten hours and 1 after a day. So judge the holes a day after a
+restart, not before.
+
+Of the 40 runs the restart cut, 37 were scored replayable by the hourly scorers at the
+14:08 UTC check and none was rejected; one was still under the one-hour minimum age and two
+belong to option snapshot lanes, which have no verdict.
 
 Baselines (measured 2026-12-25) and the check one week after the restart:
 

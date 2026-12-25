@@ -90,7 +90,10 @@ task that "ran" but produced nothing:
   against 325 MB at 100,000). Every segment border is a hole in a websocket lane. Until
   2026-12-25 it was about 20 s (median 20.7 s on `binance_trades`: 10 s close wait, about
   7.6 s of interval and poll, the rest process start and subscribe); measure it from the
-  last `received_at` of one run to the first of the next. Tuning: raise
+  last `received_at` of one run to the first of the next. A runner restart puts every
+  lane in step, so at the next border they close and start together and the holes are
+  longer (median 17.5 s, then 8.5 s, on 2026-12-25); they drift apart by themselves,
+  so measure a day after a restart. Tuning: raise
   `max_segment_seconds` for fewer reconnects, or lower `CollectorConcurrency` / `max_segment_seconds` if the box strains under
   ~10 concurrent collectors.
 - **Heartbeat active set**: `heartbeat.json` reports `current_jobs` — the full list
