@@ -66,3 +66,12 @@ def hermetic_archive_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Pa
 def hermetic_env() -> SimpleNamespace:
     """Expose the guard's parts to the test that pins them (tests/test_config.py)."""
     return SimpleNamespace(apply=apply_hermetic_env, overrides=PER_ROOT_OVERRIDES)
+
+
+@pytest.fixture(autouse=True)
+def _keep_the_priority_of_the_test_process(monkeypatch):
+    """The `run_ops_runner` tests run the runner inside pytest. Without this they raise the whole
+    test process to normal CPU and disk priority, on the PC that runs the live plant."""
+    from crypto_collector import cli
+
+    monkeypatch.setattr(cli, "raise_to_normal", lambda: "process priority: not changed (test)")
