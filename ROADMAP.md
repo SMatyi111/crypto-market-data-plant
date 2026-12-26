@@ -19,6 +19,16 @@ Last updated: **2026-12-26**.
 
 ---
 
+## Fix - OKX ends websocket port 8443 on 2027-01-11 (this PR; must be LIVE before that day)
+
+**Cause.** All 9 OKX lanes (4 trades, 4 depth, 1 liquidations) connect to `wss://ws.okx.com:8443`. OKX retires that port
+for the public internet on 2027-01-11 (changelog, read 2026-12-26) and sends notice 64010 on every 8443 connection. The
+collector dropped that frame without a log line, so nothing here warned.
+**Change.** Port 443 (default) in `_OKX_WS_URL`; a venue `notice` frame is now a warning in the worker log.
+**Checked 2026-12-26 from this PC**, both ports at once for 25 s (trades spot and swap, books5, liquidation-orders): 443
+of 443 trade ids on both ports, equal counts on the book channel, no notice on port 443. No liquidation came in that time.
+**After the redeploy:** all 9 lanes write, no `venue notice` line. **On 2027-01-11 and 12:** all 9 lanes still write.
+
 ## Fix - low disk priority let other programs freeze every lane (PR #118, merged, NOT live yet)
 
 **Cause (about 90 % sure).** The startup task runs at Task Scheduler's default priority 7, so the
