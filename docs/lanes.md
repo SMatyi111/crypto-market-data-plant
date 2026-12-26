@@ -84,7 +84,7 @@ coverage, or whole-day completeness. Other inventory dates above are unchanged.
 | 27 | bybit-sol-liquidations | Bybit linear perp | SOLUSDT | liquidations | WS, day segments | raw only | **B** as above |
 | 28 | okx-swap-liquidations | OKX | all swaps | liquidations | WS, day segments | raw only | **B** `none_native`, structurally clean under the v12 receipt-ordered verdict (STANDARDS 4.10, deployed 2026-09-10; 23 finished hot runs re-scored, all replayable, venue lag and per-product reorders on record as informational findings). Use `received_at` and per-product order; the live gate quarantines details later than 1 h since 2026-09-10 15:06 (15 min before; v13); pre-09-06 runs are on the cold tier with pre-v12 summaries. 2026-12-18: 39.3 % of detail rows (14 d) quarantined as late; read `quarantine/events.jsonl` too |
 | 29 | binance-options-chain-snapshot | Binance eapi | BTC, ETH chains | options chain | REST every 15 min | raw only | **R** reference snapshots, not a book; occasional missed snapshots are permanent |
-| 30 | deribit-options-snapshot | Deribit | BTC, ETH | option + future summaries | REST every 5 min | raw only | **R** reference snapshots; 17.8-min gap 2026-09-08 |
+| 30 | deribit-options-snapshot | Deribit | BTC, ETH | option + future summaries | REST every 5 min | raw only | **R** reference snapshots; 17.8-min gap 2026-09-08; `open_interest` is 8 h old since 2026-11-10 (per-lane caveats) |
 | 31 | hyperliquid-wallet-flow | Hyperliquid | 10 frozen wallets, BTC/ETH/SOL | fills | REST 60 s poll | trades_replayable | **A** per-wallet ordering (v9), availability = receipt; frozen cohort, prospective from 2026-08-09; curated 49.7 % duplicate rows as of 2026-12-18 (re-emission after offload): dedupe on `trade_id` |
 | 32 | hyperliquid-leaderboard-snapshot | Hyperliquid | all wallets | leaderboard | REST daily | raw only | **R** daily point-in-time reference since 2026-08-17 |
 | 33 | text-rss | 5 news feeds | — | articles + edits | HTTP 120 s poll | text | **A** for what it is: ~74 items/day, `ingestion_ts` is the clock, edits kept |
@@ -233,6 +233,11 @@ Per-lane caveats from the same audit:
   trade ids) and 923 s of Bybit BTC perp. The total over all days is not known.
 - `deribit_options`: 281-285 snapshots per UTC day against 288 (mean 283.3 over 14 days).
   Structural: the job is rescheduled 300 s after it finishes, so the real period is ~305 s.
+- `deribit_options`, field `open_interest`: since 2026-11-10 it is the value of 8 hours earlier, for all
+  options and futures (Deribit release 10.11.2026; the payload has no flag for it). Checked 2026-12-26
+  against the options tape: BTC options frozen on 2026-11-10 from about 10:00 to 17:00 UTC, then 8 h late
+  (first seen 18:04 UTC); BTC and ETH options 8 h late on 2026-12-01..04. Join it at snapshot time minus
+  8 h. Volume of late-published Block RFQ trades is in `volume_delayed`, not in `volume`.
 - `hyperliquid_universe_positions`: 11 holes of 3.2-7.0 h (09-17, 09-19, 09-20, 09-23,
   10-13, 10-21, 11-02, 11-12, 11-13, 11-16, 11-22); cause not investigated. Rows per sweep
   vary 7,640-24,965 over 12-05..12-18 (upstream).
