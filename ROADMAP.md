@@ -19,7 +19,7 @@ Last updated: **2026-12-26**.
 
 ---
 
-## Fix - OKX ends websocket port 8443 on 2027-01-11 (this PR; must be LIVE before that day)
+## Fix - OKX ends websocket port 8443 on 2027-01-11 (PR #119, live 2026-12-26)
 
 **Cause.** All 9 OKX lanes (4 trades, 4 depth, 1 liquidations) connect to `wss://ws.okx.com:8443`. OKX retires that port
 for the public internet on 2027-01-11 (changelog, read 2026-12-26) and sends notice 64010 on every 8443 connection. The
@@ -27,9 +27,10 @@ collector dropped that frame without a log line, so nothing here warned.
 **Change.** Port 443 (default) in `_OKX_WS_URL`; a venue `notice` frame is now a warning in the worker log.
 **Checked 2026-12-26 from this PC**, both ports at once for 25 s (trades spot and swap, books5, liquidation-orders): 443
 of 443 trade ids on both ports, equal counts on the book channel, no notice on port 443. No liquidation came in that time.
-**After the redeploy:** all 9 lanes write, no `venue notice` line. **On 2027-01-11 and 12:** all 9 lanes still write.
+**Live since 2026-12-26 13:00:07 UTC.** One minute later all 9 lanes wrote and no connection to port 8443 was open
+(`netstat`). **On 2027-01-11 and 12:** all 9 lanes still write.
 
-## Fix - low disk priority let other programs freeze every lane (PR #118, merged, NOT live yet)
+## Fix - low disk priority let other programs freeze every lane (PR #118, live 2026-12-26)
 
 **Cause (about 90 % sure).** The startup task runs at Task Scheduler's default priority 7, so the
 runner and all workers have LOW disk priority. While normal-priority requests keep a drive busy,
@@ -52,14 +53,14 @@ normally takes 32 s. If it more than doubles, give the collecting tasks priority
 yes). The hourly `archive-offload-cold` copy (longest pass so far 71 minutes) now also runs at
 normal priority, on G: and on the cold drive.
 
-**To do.** Redeploy with `scripts/redeploy_runner.ps1 -Apply` after the one-day check of PR #116
-(2026-12-26), because a restart would disturb that measurement. Then look for
-`process priority: cpu class 0x4000 -> 0x20, disk 1 -> 2 (2 = normal)` in `runner.log`, and check
-that the runner and its workers really run at base priority 8 (`Get-Process`), not 6. Separate and
+**Deployed.** One restart with `scripts/redeploy_runner.ps1 -Apply` at 2026-12-26 13:00:03 UTC, runner pid
+99488 -> 78800 (created 13:00:07), right after the one-day check of PR #116. `runner.log` has
+`process priority: cpu class 0x4000 -> 0x20, disk 1 -> 2 (2 = normal)`; the runner and all 43 workers went
+from base priority 6 to 8 (`Get-Process`). All lanes were back within 10 s. Separate and
 still open: the installer does not create the live task's 15-minute restart trigger, so a task
 rebuilt with it would not bring a dead runner back.
 
-**Prediction, from one day to 7 days after the redeploy** (at the first segment borders after a
+**Prediction, from 2026-12-27 to 2027-01-02** (at the first segment borders after a
 restart all lanes pause together anyway: 12 s on 2026-12-25 13:26 UTC). Process starts over 20 s:
 74 in 34 days, on only 6 of those days -> 0 while all lanes pause together. Slowest 1 % of the
 quarantine jobs: 2.8 s -> under 1 s. A quiet week proves nothing: 14 of the 28 seven-day windows before the fix
@@ -110,6 +111,15 @@ restart, not before.
 Of the 40 runs the restart cut, 37 were scored replayable by the hourly scorers at the
 14:08 UTC check and none was rejected; one was still under the one-hour minimum age and two
 belong to option snapshot lanes, which have no verdict.
+
+**One-day check (2026-12-25 12:56:44 to 2026-12-26 12:56:44 UTC).** 17,943 job runs succeeded, 2 failed (one
+Binance futures REST call; one offload pass with a single `Permission denied`, clean at the next pass). Median
+hole at a border: `binance_trades` 6.0 s (46 borders; 20.7 s before, about 7 s expected), all 29 lanes 6.9 s
+(116 borders of the last two hours). The lanes fell out of step as expected: 21 neighbours within 10 s in the first
+hour, 3 from the tenth hour on. Two things were not as expected. (1) Two freezes: holes of 70-129 s on seven
+lanes at 22:28-22:32 UTC and 484 s on `coinbase_depth` at 23:08-23:16 UTC, both before PR #118 was live. (2)
+`coinbase_depth` keeps a median hole of 25 s: closing its run takes 22-52 s, on the other lanes 0.2-6 s. Not
+examined yet.
 
 Baselines (measured 2026-12-25) and the check one week after the restart:
 
@@ -919,7 +929,7 @@ the same restart.
 | ~~2026-11-17~~ DONE LATE 12-18 | Weekly ops audit, 31 days overdue; record under **Last ops audit** below. |
 | ~~2026-12-25~~ DONE 12-25 | Weekly ops audit, done as the full review above. `archive-offload-cold`: last error 2026-12-19, every pass since succeeded (`failed=0`). G: 565 GB free (27.6 %), so the ~2027-01-05 red-line date no longer holds. Last 24 h: 14,830 success / 70 error, 69 of them on the Binance fapi/eapi REST jobs. |
 | 2027-01-01 | Next weekly ops audit, with the one-week check of the 2026-12-25 fix (table at the top). |
-| 7 days after the priority redeploy | Check the prediction in "Fix - low disk priority": process starts over 20 s, common pauses over 5 s, slowest quarantine jobs. |
+| 2027-01-02 | Check the prediction in "Fix - low disk priority": process starts over 20 s, common pauses over 5 s, slowest quarantine jobs. |
 
 **Last ops audit:** 2026-12-25, read-only, 01:14-11:26 UTC, done as a full review (top
 entry of this file). Live checkout `f3a5c80` == `origin/main`, clean; runner pid 69024
