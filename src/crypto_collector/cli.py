@@ -2197,7 +2197,9 @@ def _bybit_instrument_type(market: str) -> str:
 # socket; the market is carried by the instId (BTC-USDT vs BTC-USDT-SWAP), not the URL.
 # The v5 keepalive is the bare text string "ping" (server replies "pong"), unlike
 # Bybit's JSON {"op":"ping"}; send it every <30 s or the idle socket is dropped.
-_OKX_WS_URL = "wss://ws.okx.com:8443/ws/v5/public"
+# Port 443 (the default): OKX retires port 8443 for websockets on 2027-01-11 (service
+# notice 64010 on every 8443 connection).
+_OKX_WS_URL = "wss://ws.okx.com/ws/v5/public"
 _OKX_PING_MESSAGE = "ping"
 _OKX_PING_INTERVAL_SECONDS = 15.0
 _OKX_MARKETS = ("spot", "linear")

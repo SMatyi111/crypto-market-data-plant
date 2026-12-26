@@ -222,6 +222,7 @@ class GenericWebsocketCollector(BaseCollector):
                                     return
                                 continue
                             self._decoded(payload, receipt)
+                            self._log_venue_notice(payload)
                             consecutive_decode_errors = 0
                             if not self._should_emit(payload):
                                 continue
@@ -408,6 +409,7 @@ class GenericWebsocketCollector(BaseCollector):
                 self._evidence_decode_error(receipt)
                 continue
             self._decoded(payload, receipt)
+            self._log_venue_notice(payload)
             if self._is_subscription_error(payload):
                 raise RuntimeError(f"subscription rejected: {payload}")
             if self._is_subscription_ack(payload):
@@ -421,6 +423,21 @@ class GenericWebsocketCollector(BaseCollector):
                         _capture=receipt[1] if receipt else None,
                     )
                 )
+
+    def _log_venue_notice(self, payload: object) -> None:
+        """Log a venue's own service message, e.g. OKX `{"event":"notice","code":"64010",..}`.
+
+        It is no data frame, so it never reaches the stores. Without this line an announced
+        shutdown stays invisible here until the lane goes silent.
+        """
+        if isinstance(payload, dict) and payload.get("event") == "notice":
+            logger.warning(
+                "venue notice source=%s channel=%s code=%s msg=%s",
+                self.config.source,
+                self.config.channel,
+                payload.get("code"),
+                payload.get("msg"),
+            )
 
     def _is_subscription_ack(self, payload: object) -> bool:
         if not isinstance(payload, dict):
