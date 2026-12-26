@@ -28,19 +28,35 @@ The runner selects `ops.live.local.json` if present, otherwise `ops.live.example
 
 The task is installed with no execution time limit. This matters because Windows
 Task Scheduler's default limit is 72 hours; a continuous data plant can otherwise
-be stopped by Windows after three days even though the runner is healthy. Re-run
-the installer after pulling changes to update an existing task.
+be stopped by Windows after three days even though the runner is healthy. The
+installer replaces the whole task (`-Force`): read the warning under Priority
+before you re-run it on the live PC.
 
 ### Priority
 
-The installer sets `-Priority 5` (normal CPU and disk priority). Task Scheduler's default,
-7, starts the plant with LOW disk priority, and Windows sends low-priority disk requests
-only while no normal-priority request is waiting. A bulk read by another program on the
-archive drive then stops all lanes at once: 344 of 391 seconds on 2026-12-25 10:55Z, with a
-healthy drive and an idle CPU. An existing task keeps its old value until the installer runs
-again, so the runner also raises itself to normal at start and writes one line to
-`runner.log`: `process priority: cpu class 0x4000 -> 0x20, disk 1 -> 2 (2 = normal)`.
-Workers inherit both values. `nice` changes only the CPU side, not the disk side.
+The installer sets `-Priority 4` (normal CPU, disk and memory priority). Task Scheduler's
+default, 7, starts the plant with LOW disk priority. While normal-priority requests keep a
+drive busy, Windows lets low ones through only slowly (test on this PC: about 30 reads a
+second for a low reader, 5,600 for a normal one). A bulk read by another program on the
+archive drive can then stop all lanes at once. That is the likely cause (about 90 %) of the
+standstill of 2026-12-25 10:55Z: 344 of 391 seconds, with a healthy drive and the CPU at
+26-38 %.
+
+An existing task keeps its old value, so the runner also raises itself to normal CPU and
+disk priority at start and writes one line to `runner.log`:
+`process priority: cpu class 0x4000 -> 0x20, disk 1 -> 2 (2 = normal)`. `STILL LOW` or
+`NOT raised` in that line means it failed. Workers inherit both values; memory priority
+stays low (2 of 5). `nice` changes only the CPU side, not the disk side.
+
+**Do not re-run the installer on the live PC to change the priority.** The live task has a
+15-minute restart trigger that the installer does not create, and `-Force` replaces the
+whole task. Change only this one value instead (elevated, takes effect at the next start):
+
+```powershell
+$t = Get-ScheduledTask -TaskName CryptoMarketDataPlant -TaskPath '\'
+$t.Settings.Priority = 4
+Set-ScheduledTask -InputObject $t
+```
 
 ### Wake-from-sleep caveat
 

@@ -19,27 +19,43 @@ Last updated: **2026-12-26**.
 
 ---
 
-## Fix - low disk priority let other programs freeze every lane (merged code, NOT live yet)
+## Fix - low disk priority let other programs freeze every lane (PR #118, merged, NOT live yet)
 
-**Cause.** The startup task runs at Task Scheduler's default priority 7, so the runner and all
-workers have LOW disk priority. Windows sends such requests only while no normal-priority
-request is waiting. On 2026-12-25 from 10:55:29 to 11:02:00 UTC a recursive grep over
-`G:/01-active` (another session on this PC) held back every lane: 344 of 391 s of standstill in
+**Cause (about 90 % sure).** The startup task runs at Task Scheduler's default priority 7, so the
+runner and all workers have LOW disk priority. While normal-priority requests keep a drive busy,
+Windows lets low ones through only slowly (test on drive C: of this PC: about 30 reads a second for
+a low reader, 5,600 for a normal one). On 2026-12-25 from 10:55:29 to 11:02:00 UTC a recursive grep
+over `G:/01-active` (another session on this PC) held back every lane: 344 of 391 s of standstill in
 66 pauses, process starts up to 163.5 s, drive healthy, CPU 26-38 %. The same pattern fits the
-freezes of 2026-12-25 01:42, 02:27 and 23:03-23:15 UTC. Confidence about 90 %: disk use per
-program is not logged, so "normal priority" of the reader is a conclusion.
+freezes of 2026-12-25 01:42, 02:27 and 23:03-23:15 UTC. Not proven: Windows does not log disk use
+per program, and the search ran 4 minutes before and 3.5 minutes after the freeze without stopping
+anything.
 
 **Change.** The runner raises itself to normal CPU and disk priority before the first worker
-starts (`process_priority.py`; workers inherit it), and the installer now sets `-Priority 5`.
+starts (`process_priority.py`; workers inherit both). The installer now sets `-Priority 4`.
 
-**To do.** Redeploy with `scripts/redeploy_runner.ps1 -Apply` after the one-day check of
-PR #116 (2026-12-26), because a restart would disturb that measurement. Then look for
-`process priority: cpu class 0x4000 -> 0x20, disk 1 -> 2 (2 = normal)` in `runner.log`.
+**What may get worse.** 50 other enabled scheduled tasks start from G: and stay at priority 7, among
+them `Binance IV Collector`, `deribit-options-tape` and `HL-SQD-fills-daily`. Until now they shared
+the slow line with the plant; now they can wait behind it. Not measured yet (G: carried 250-460
+requests a second in a quiet 16 s sample on 2026-12-26). Guard number: `Binance IV Collector`
+normally takes 32 s. If it more than doubles, give the collecting tasks priority 4 too (owner's
+yes). The hourly `archive-offload-cold` copy (longest pass so far 71 minutes) now also runs at
+normal priority, on G: and on the cold drive.
 
-**Prediction, to check 7 days after the redeploy.** Process starts over 20 s: 74 in 34 days ->
-0. Common pause of all lanes over 5 s: several a week -> 0. Slowest 1 % of the quarantine jobs:
-2.8 s -> under 1 s. If freezes go on at normal priority, the cause above is wrong. Undo: revert
-the commit and redeploy.
+**To do.** Redeploy with `scripts/redeploy_runner.ps1 -Apply` after the one-day check of PR #116
+(2026-12-26), because a restart would disturb that measurement. Then look for
+`process priority: cpu class 0x4000 -> 0x20, disk 1 -> 2 (2 = normal)` in `runner.log`, and check
+that the runner and its workers really run at base priority 8 (`Get-Process`), not 6. Separate and
+still open: the installer does not create the live task's 15-minute restart trigger, so a task
+rebuilt with it would not bring a dead runner back.
+
+**Prediction, from one day to 7 days after the redeploy** (at the first segment borders after a
+restart all lanes pause together anyway: 12 s on 2026-12-25 13:26 UTC). Process starts over 20 s:
+74 in 34 days, on only 6 of those days -> 0 while all lanes pause together. Slowest 1 % of the
+quarantine jobs: 2.8 s -> under 1 s. A quiet week proves nothing: 14 of the 28 seven-day windows before the fix
+had no such start either, so the check counts only if another program read G: in bulk at normal
+priority in that time. If the lanes freeze during such a read, the cause above is wrong. Undo:
+revert the commit and redeploy.
 
 ---
 

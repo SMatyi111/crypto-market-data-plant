@@ -1,7 +1,7 @@
 param(
     [string]$TaskName = "CryptoMarketDataPlant",
     [string]$ConfigPath,
-    [string]$OpsRoot = "D:\market_archive\ops",
+    [string]$OpsRoot = "G:\market_archive\ops",
     [ValidateSet("Startup", "Logon")]
     [string]$TriggerMode = "Startup"
 )
@@ -41,12 +41,12 @@ $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
-    -Priority 5 `
+    -Priority 4 `
     -WakeToRun
-# -Priority 5 = normal CPU and disk priority. The default, 7, gives the whole plant LOW
-# disk priority, so another program's bulk read on the archive drive holds back every
-# lane (2026-12-25 10:55Z). The runner also raises itself at start, for tasks that were
-# installed before this line existed.
+# -Priority 4 = normal CPU, disk and memory priority (5 lowers memory priority). The
+# default, 7, gives the whole plant LOW disk priority, so another program's bulk read on
+# the archive drive can hold back every lane (likely cause of 2026-12-25 10:55Z). The
+# runner also raises its CPU and disk priority at start, for tasks installed earlier.
 # -WakeToRun lets a time-based or repetition trigger pull the PC out of S3/S4
 # sleep so collection resumes without a manual lid-open. With only an
 # -AtStartup / -AtLogOn trigger (the default below) this flag is a no-op --
