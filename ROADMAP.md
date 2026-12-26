@@ -8,7 +8,7 @@ changes scope or state. Companion docs:
 - [`STANDARDS.md`](STANDARDS.md) — the data contract (schemas, replayability, retention)
 - [`docs/HISTORY.md`](docs/HISTORY.md) — resolved-work narrative (what was fixed, and why)
 
-Last updated: **2026-12-25**.
+Last updated: **2026-12-26**.
 
 > **Operating mode — safe shaping (owner directive, 2026-07-04).** No extended
 > building on Claude's initiative: no new venues, lanes, or instruments, no big
@@ -16,6 +16,30 @@ Last updated: **2026-12-25**.
 > observability, retention and hygiene, small low-risk fixes, and clean
 > documentation. Expansion items below are tagged **PARKED** and need an
 > explicit owner ask to start.
+
+---
+
+## Fix - low disk priority let other programs freeze every lane (merged code, NOT live yet)
+
+**Cause.** The startup task runs at Task Scheduler's default priority 7, so the runner and all
+workers have LOW disk priority. Windows sends such requests only while no normal-priority
+request is waiting. On 2026-12-25 from 10:55:29 to 11:02:00 UTC a recursive grep over
+`G:/01-active` (another session on this PC) held back every lane: 344 of 391 s of standstill in
+66 pauses, process starts up to 163.5 s, drive healthy, CPU 26-38 %. The same pattern fits the
+freezes of 2026-12-25 01:42, 02:27 and 23:03-23:15 UTC. Confidence about 90 %: disk use per
+program is not logged, so "normal priority" of the reader is a conclusion.
+
+**Change.** The runner raises itself to normal CPU and disk priority before the first worker
+starts (`process_priority.py`; workers inherit it), and the installer now sets `-Priority 5`.
+
+**To do.** Redeploy with `scripts/redeploy_runner.ps1 -Apply` after the one-day check of
+PR #116 (2026-12-26), because a restart would disturb that measurement. Then look for
+`process priority: cpu class 0x4000 -> 0x20, disk 1 -> 2 (2 = normal)` in `runner.log`.
+
+**Prediction, to check 7 days after the redeploy.** Process starts over 20 s: 74 in 34 days ->
+0. Common pause of all lanes over 5 s: several a week -> 0. Slowest 1 % of the quarantine jobs:
+2.8 s -> under 1 s. If freezes go on at normal priority, the cause above is wrong. Undo: revert
+the commit and redeploy.
 
 ---
 
@@ -869,6 +893,7 @@ the same restart.
 | ~~2026-11-17~~ DONE LATE 12-18 | Weekly ops audit, 31 days overdue; record under **Last ops audit** below. |
 | ~~2026-12-25~~ DONE 12-25 | Weekly ops audit, done as the full review above. `archive-offload-cold`: last error 2026-12-19, every pass since succeeded (`failed=0`). G: 565 GB free (27.6 %), so the ~2027-01-05 red-line date no longer holds. Last 24 h: 14,830 success / 70 error, 69 of them on the Binance fapi/eapi REST jobs. |
 | 2027-01-01 | Next weekly ops audit, with the one-week check of the 2026-12-25 fix (table at the top). |
+| 7 days after the priority redeploy | Check the prediction in "Fix - low disk priority": process starts over 20 s, common pauses over 5 s, slowest quarantine jobs. |
 
 **Last ops audit:** 2026-12-25, read-only, 01:14-11:26 UTC, done as a full review (top
 entry of this file). Live checkout `f3a5c80` == `origin/main`, clean; runner pid 69024

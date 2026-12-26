@@ -152,6 +152,7 @@ from .offload import (
     offload_accounted_runs,
     write_offload_report_latest,
 )
+from .process_priority import raise_to_normal
 from .promotion import promote_replayable_runs
 from .repromote import repromote_short_runs
 from .wallet_flow_backfill import (
@@ -4171,6 +4172,8 @@ def run_ops_runner(args: argparse.Namespace) -> None:
     jobs = load_ops_config(args.config)
     if not jobs:
         raise ValueError(f"no enabled jobs found in ops config: {args.config}")
+    # Before the first worker starts: workers inherit CPU and disk priority from the runner.
+    print(raise_to_normal(), flush=True)
     with OpsRunnerLock(args.ops_root, runner_name="market-data-plant"):
         runner = OpsRunner(
             args.ops_root,
